@@ -105,6 +105,52 @@ function loadClassFlow() {
     if (ms > 1000) throw new Error("解析耗时 " + ms + "ms，超过 1000ms");
   });
 
+  await test("校验：重复学号标出对方行号并跳过", async () => {
+    const p = CF.parseText("学号,姓名,专业\n2503408001,张三,信息\n2503408001,李四,档案");
+    const v = CF.validateRoster(p, CF.guessMapping(p), []);
+    eq([v.stats.ok, v.stats.skipped, v.stats.duplicate], [1, 1, 1]);
+    const dup = v.issues.filter((x) => x.type === "duplicate")[0];
+    eq(dup.line, 3);
+    if (!/第 2 行/.test(dup.message)) throw new Error(dup.message);
+  });
+
+  await test("校验：非法学号跳过并给行号", async () => {
+    const p = CF.parseText("学号,姓名\n25abc08003,李四");
+    const v = CF.validateRoster(p, CF.guessMapping(p), []);
+    eq([v.stats.ok, v.stats.invalidId], [0, 1]);
+    eq(v.issues[0].line, 2);
+  });
+
+  await test("校验：专业为空填「未填写」并提示", async () => {
+    const p = CF.parseText("学号,姓名,专业\n2503408001,张三,");
+    const v = CF.validateRoster(p, CF.guessMapping(p), []);
+    eq(v.stats.ok, 1);
+    eq(v.rows[0].专业, "未填写");
+    eq(v.stats.missingMajor, 1);
+  });
+
+  await test("校验：无学号保留姓名并占位", async () => {
+    const p = CF.parseText("学号,姓名,专业\n,王五,信息");
+    const v = CF.validateRoster(p, CF.guessMapping(p), []);
+    eq([v.stats.ok, v.stats.noId], [1, 1]);
+    eq(v.rows[0].学号, "—1");
+  });
+
+  await test("校验：与已有名单重复时跳过", async () => {
+    const p = CF.parseText("学号,姓名\n2503408001,张三");
+    const v = CF.validateRoster(p, CF.guessMapping(p), [{ 学号: "2503408001" }]);
+    eq([v.stats.ok, v.stats.duplicate], [0, 1]);
+    if (!/已有名单/.test(v.issues[0].message)) throw new Error(v.issues[0].message);
+  });
+
+  await test("校验：空行计入跳过且行号保留", async () => {
+    const p = CF.parseText("学号,姓名\n,,\n2503408001,张三");
+    const v = CF.validateRoster(p, CF.guessMapping(p), []);
+    eq([v.stats.ok, v.stats.empty], [1, 1]);
+    eq(v.issues[0].line, 2);
+    eq(v.rows[0].学号, "2503408001");
+  });
+
   await test("mock：弹幕写入后按 id 增量拉取（天然去重）", async () => {
     const c = createMockCloud();
     c.setIdentity("student", "T1", "小明");

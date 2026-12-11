@@ -26,6 +26,10 @@
   - 动作：Pages Source 设为 GitHub Actions（build_type=workflow），手动触发 `deploy-pages.yml`
   - 原因：此前 Pages 未启用，三次 push 触发的部署均失败
   - 验证：workflow 成功；`https://123456wzs123.github.io/isad-classflow--2503408066-/` 与 `…/html教材/index.html` 均返回 HTTP 200
+- **A1 名单导入健壮性**
+  - 文件：`classflow.js`（`parseRosterText` 记录行号、新增 `validateRoster`、预览校验、导入汇总）、`style.css`（校验样式）、`tests/run-tests.js`（6 个校验用例）
+  - 行为：重复学号/非法学号带行号提示并跳过；专业空填「未填写」；预览与导入均显示成功/跳过计数
+  - 验证：`node --check classflow.js` 通过；`npm test` 15/15；本地 Playwright 实测（预览高亮、跳过统计、追加去重），截图存 `05-实施成果/证据/`
 
 ## 格式示例（后续照此追加）
 

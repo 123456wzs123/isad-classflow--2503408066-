@@ -142,10 +142,15 @@
         header: keys,
         rows: arr.map(function(s){ return keys.map(function(k){ return s[k] || ""; }); }),
         hasHeader: true,
-        json: true
+        json: true,
+        lineNos: arr.map(function(_, i){ return i + 1; })
       };
     }
-    var lines = t.split(/\r?\n/).filter(function(l){ return l.trim(); });
+    var rawLines = t.split(/\r?\n/);
+    var lines = [], lineNos = [];
+    rawLines.forEach(function(l, li){
+      if(l.trim()){ lines.push(l); lineNos.push(li + 1); }
+    });
     var delim = detectDelimiter(lines[0]);
     var matrix = lines.map(function(l){ return splitLine(l, delim); });
     var width = 0;
@@ -158,7 +163,8 @@
     var header = hasHeader ? matrix[0].slice(0, width) : [];
     if(!hasHeader){ for(var i = 0; i < width; i++) header.push("第" + (i + 1) + "列"); }
     var rows = hasHeader ? matrix.slice(1) : matrix;
-    return {header:header, rows:rows, hasHeader:hasHeader, delimiter:delim};
+    if(hasHeader) lineNos = lineNos.slice(1);
+    return {header:header, rows:rows, hasHeader:hasHeader, delimiter:delim, lineNos:lineNos};
   }
   function guessMapping(parsed){
     var g = {};
@@ -181,6 +187,66 @@
       else if(parsed.header.length === 2){ g.学号 = 0; g.姓名 = 1; }
     }
     return g;
+  }
+
+  /* ---------------- 名单校验（纯逻辑，预览与测试共用） ---------------- */
+  function skipSummary(stats){
+    var parts = [];
+    if(stats.duplicate) parts.push("重复 " + stats.duplicate);
+    if(stats.invalidId) parts.push("学号非法 " + stats.invalidId);
+    if(stats.empty) parts.push("空行 " + stats.empty);
+    return parts.length ? parts.join("、") : "无";
+  }
+  function validateRoster(parsed, mapping, existing){
+    mapping = mapping || {};
+    existing = existing || [];
+    var issues = [], rows = [], seen = {};
+    var stats = {total: parsed.rows.length, ok: 0, skipped: 0, duplicate: 0, invalidId: 0, missingMajor: 0, empty: 0, noId: 0};
+    existing.forEach(function(s){ if(s && s.学号) seen[String(s.学号)] = 0; });
+    parsed.rows.forEach(function(row, i){
+      var line = (parsed.lineNos && parsed.lineNos[i]) || (i + 1);
+      var sid = mapping.学号 !== undefined ? trim(row[mapping.学号]) : "";
+      var name = mapping.姓名 !== undefined ? trim(row[mapping.姓名]) : "";
+      if(!sid && !name){
+        stats.skipped++; stats.empty++;
+        issues.push({row:i, line:line, type:"empty", severity:"warn", message:"第 " + line + " 行没有学号和姓名，已跳过"});
+        return;
+      }
+      if(sid && !/^\d{8,12}$/.test(sid)){
+        stats.skipped++; stats.invalidId++;
+        issues.push({row:i, line:line, type:"invalidId", severity:"error", message:"第 " + line + " 行学号“" + sid + "”不是 8–12 位数字，已跳过"});
+        return;
+      }
+      if(sid && seen[sid] !== undefined){
+        stats.skipped++; stats.duplicate++;
+        var dupOf = seen[sid] ? ("第 " + seen[sid] + " 行") : "已有名单";
+        issues.push({row:i, line:line, type:"duplicate", severity:"error", message:"第 " + line + " 行学号 " + sid + " 与" + dupOf + "重复，已跳过"});
+        return;
+      }
+      var rawStatus = mapping.状态 !== undefined ? trim(row[mapping.状态]) : "";
+      var major = mapping.专业 !== undefined ? trim(row[mapping.专业]) : "";
+      if(!major){
+        major = "未填写"; stats.missingMajor++;
+        issues.push({row:i, line:line, type:"missingMajor", severity:"warn", message:"第 " + line + " 行专业为空，已填「未填写」"});
+      }
+      var remark = mapping.备注 !== undefined ? trim(row[mapping.备注]) : "";
+      var no = mapping.序号 !== undefined ? trim(row[mapping.序号]) : "";
+      if(sid) seen[sid] = line;
+      else {
+        stats.noId++;
+        issues.push({row:i, line:line, type:"noId", severity:"warn", message:"第 " + line + " 行没有学号，导入后使用占位学号"});
+      }
+      rows.push({
+        序号: no || (existing.length + rows.length + 1),
+        学号: sid || ("—" + (existing.length + rows.length + 1)),
+        姓名: name || "（未填）",
+        专业: major,
+        状态: STATUS.indexOf(rawStatus) > -1 ? rawStatus : "正常",
+        备注: remark
+      });
+      stats.ok++;
+    });
+    return {rows: rows, issues: issues, stats: stats};
   }
 
   /* ---------------- 存取与 JSON ---------------- */
@@ -658,6 +724,40 @@
       renderPreview(parsed);
     });
   }
+  function currentMapping(box){
+    var mapping = {};
+    Array.prototype.forEach.call(box.querySelectorAll("select[data-col]"), function(s){
+      if(s.value) mapping[s.value] = parseInt(s.getAttribute("data-col"), 10);
+    });
+    return mapping;
+  }
+  function renderValidation(parsed, box){
+    var v = validateRoster(parsed, currentMapping(box), []);
+    var head = byId("cfPreviewHead");
+    if(head){
+      head.innerHTML = "识别到 " + parsed.rows.length + " 行 · 可导入 <b>" + v.stats.ok + "</b> 行 / 跳过 <b>" +
+        v.stats.skipped + "</b> 行" +
+        (v.stats.skipped ? "（" + skipSummary(v.stats) + "）" : "") +
+        " · 预览前 8 行；追加模式会再与现有名单去重";
+    }
+    Array.prototype.forEach.call(box.querySelectorAll("tbody tr[data-row]"), function(tr){
+      var i = parseInt(tr.getAttribute("data-row"), 10);
+      var err = false, warn = false;
+      v.issues.forEach(function(x){
+        if(x.row !== i) return;
+        if(x.severity === "error") err = true; else warn = true;
+      });
+      tr.className = err ? "cf-row-err" : (warn ? "cf-row-warn" : "");
+    });
+    var issueBox = byId("cfIssues");
+    if(issueBox){
+      var shown = v.issues.slice(0, 12);
+      issueBox.innerHTML = shown.map(function(x){
+        return '<div class="cf-issue ' + x.severity + '">' + esc(x.message) + "</div>";
+      }).join("") + (v.issues.length > 12 ? '<div class="cf-issue">…还有 ' + (v.issues.length - 12) + " 条" + "</div>" : "");
+    }
+    return v;
+  }
   function renderPreview(parsed){
     var box = byId("cfPreview");
     if(!box) return;
@@ -670,23 +770,25 @@
         "</select>";
     }).join("");
     var head = "<tr>" + selects + "</tr><tr>" + parsed.header.map(function(h){ return "<th>" + esc(h) + "</th>"; }).join("") + "</tr>";
-    var body = parsed.rows.slice(0, 8).map(function(row){
-      return "<tr>" + row.map(function(c){ return "<td>" + esc(c) + "</td>"; }).join("") + "</tr>";
+    var body = parsed.rows.slice(0, 8).map(function(row, i){
+      return '<tr data-row="' + i + '">' + row.map(function(c){ return "<td>" + esc(c) + "</td>"; }).join("") + "</tr>";
     }).join("");
     box.innerHTML =
-      '<div class="cf-preview-head">识别到 ' + parsed.rows.length + " 行 · 请在第一行下拉框确认列对应关系（下方预览前 8 行）</div>" +
+      '<div class="cf-preview-head" id="cfPreviewHead"></div>' +
       '<div class="cf-table-scroll"><table class="cf-table cf-preview-table"><thead>' + head + "</thead><tbody>" + body + "</tbody></table></div>" +
+      '<div class="cf-issues" id="cfIssues"></div>' +
       '<button type="button" class="cf-btn" id="cfConfirm">确认导入</button>';
     box.hidden = false;
-    byId("cfConfirm").addEventListener("click", function(){ confirmImport(parsed); });
+    byId("cfConfirm").onclick = function(){ confirmImport(parsed); };
+    box.onchange = function(e){
+      if(e.target && e.target.matches && e.target.matches("select[data-col]")) renderValidation(parsed, box);
+    };
+    renderValidation(parsed, box);
     box.scrollIntoView({behavior:"smooth", block:"nearest"});
   }
   function confirmImport(parsed){
-    var mapping = {};
-    var sels = byId("cfPreview").querySelectorAll("select[data-col]");
-    Array.prototype.forEach.call(sels, function(s){
-      if(s.value) mapping[s.value] = parseInt(s.getAttribute("data-col"), 10);
-    });
+    var box = byId("cfPreview");
+    var mapping = box ? currentMapping(box) : guessMapping(parsed);
     if(mapping.学号 === undefined && mapping.姓名 === undefined){
       toast("请至少指定“学号”或“姓名”列", "warn"); return;
     }
@@ -695,45 +797,35 @@
     if(checked) mode = checked.value;
     if(mode === "append" && !hasRoster()) mode = "replace";
 
-    var list = mode === "append" ? state.roster.学生.slice() : [];
-    var seen = {};
-    list.forEach(function(s){ if(s.学号) seen[String(s.学号)] = true; });
-    var added = 0;
-    parsed.rows.forEach(function(row){
-      var sid = mapping.学号 !== undefined ? trim(row[mapping.学号]) : "";
-      var name = mapping.姓名 !== undefined ? trim(row[mapping.姓名]) : "";
-      if(!sid && !name) return;
-      if(sid && seen[sid]) return;
-      var rawStatus = mapping.状态 !== undefined ? trim(row[mapping.状态]) : "";
-      var major = mapping.专业 !== undefined ? trim(row[mapping.专业]) : "";
-      var remark = mapping.备注 !== undefined ? trim(row[mapping.备注]) : "";
-      var no = mapping.序号 !== undefined ? trim(row[mapping.序号]) : "";
-      list.push({
-        序号: no || (list.length + 1),
-        学号: sid || ("—" + (list.length + 1)),
-        姓名: name || "（未填）",
-        专业: major,
-        状态: STATUS.indexOf(rawStatus) > -1 ? rawStatus : "正常",
-        备注: remark
-      });
-      if(sid) seen[sid] = true;
-      added++;
-    });
-    if(!added){ toast("没有可导入的有效行，请检查列映射", "warn"); return; }
+    var existing = mode === "append" ? state.roster.学生.slice() : [];
+    var v = validateRoster(parsed, mapping, existing);
+    if(!v.stats.ok){
+      toast("没有可导入的有效行：" + skipSummary(v.stats), "warn"); return;
+    }
+    var list = existing.concat(v.rows);
     list.forEach(function(s, i){ s.序号 = i + 1; });
     state.roster.学生 = list;
     state.roster.更新时间 = new Date().toLocaleString("zh-CN");
     saveLocal();
     var json = rosterJson();
     downloadJson(json);
-    showImportSuccess(added, json);
+    showImportSuccess(v, json);
   }
-  function showImportSuccess(added, json){
+  function showImportSuccess(v, json){
     var m = state.modal;
+    var warns = [];
+    if(v.stats.missingMajor) warns.push(v.stats.missingMajor + " 行专业为空，已填「未填写」");
+    if(v.stats.noId) warns.push(v.stats.noId + " 行无学号，已用占位学号");
+    var issueList = v.issues.slice(0, 12).map(function(x){
+      return '<div class="cf-issue ' + x.severity + '">' + esc(x.message) + "</div>";
+    }).join("") + (v.issues.length > 12 ? '<div class="cf-issue">…还有 ' + (v.issues.length - 12) + " 条</div>" : "");
     m.querySelector(".cf-modal-title").textContent = "导入完成";
     m.querySelector(".cf-modal-body").innerHTML =
-      '<div class="cf-ok"><b>✓ 已导入 ' + added + " 条记录</b>" +
+      '<div class="cf-ok"><b>✓ 成功导入 ' + v.stats.ok + " 行 / 跳过 " + v.stats.skipped + " 行</b>" +
+      (v.stats.skipped ? "<p>跳过原因：" + esc(skipSummary(v.stats)) + "</p>" : "") +
       "<p>已生成 <code>选课名单.json</code>，包含序号、学号、姓名、专业（另含状态、备注），并自动下载了一份。</p>" +
+      (warns.length ? "<p>提示：" + esc(warns.join("；")) + "</p>" : "") +
+      (issueList ? '<div class="cf-issues">' + issueList + "</div>" : "") +
       '<p class="cf-sub">点击下方「上传到线上仓库」，用有写权限的 GitHub 令牌即可把 <code>选课名单.json</code> 直接提交到线上仓库；也可写入本地目录或下载后手动提交。</p></div>' +
       '<pre class="cf-json-preview">' + esc(json.slice(0, 1200)) + (json.length > 1200 ? "\n…" : "") + "</pre>";
     m.querySelector(".cf-modal-foot").innerHTML =
@@ -1137,6 +1229,7 @@
   window.ClassFlow = {
     parseText: parseRosterText,
     guessMapping: guessMapping,
+    validateRoster: validateRoster,
     rosterJson: rosterJson,
     getRoster: function(){ return state.roster; }
   };
