@@ -25,7 +25,7 @@
 
 ## A4 答题统计增强（已完成）
 
-- 实现：`classflow.js` 的 `computeAnswerStats()` 纯函数、`showStats()` 重写、`answerCsv()` 导出；发布题目时把正确答案缓存到本机 `localStorage`（按课堂号+题目 id），不扩展云端查询接口
+- 实现：`classflow.js` 的 `computeAnswerStats()` 纯函数、`showStats()` 重写、`answerCsv()` 导出；答案键沿用云端现有字段，学生端查询不返回该列；教师端另把答案键缓存到本机 `localStorage`（按课堂号+题目 id）用于统计
 - 行为：
   - 各选项人数 / 占比（按有效作答计）、正确率、正确选项标记
   - 无效选项（越界/非数字）单独计数，不计入占比

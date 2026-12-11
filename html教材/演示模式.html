@@ -113,6 +113,10 @@
       }
     };
     w.ClassFlowCloud = mock;
+    try {
+      w.sessionStorage.setItem('isad_classflow_prompted_v1', '1');
+      w.sessionStorage.setItem('isad_classflow_github_token_v1', 'demo-token');
+    } catch (e) {}
 
     // GitHub Contents API 演示桩：不写真实仓库
     var origFetch = w.fetch;
