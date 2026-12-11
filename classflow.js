@@ -850,6 +850,7 @@
   }
   function closeModal(){
     if(!state.modal || state.modal.hidden) return;
+    state.archiveSeq = (state.archiveSeq || 0) + 1;
     state.modal.hidden = true;
     document.body.classList.remove("cf-lock");
     if(state.lastFocus && typeof state.lastFocus.focus === "function") state.lastFocus.focus();
@@ -1526,7 +1527,9 @@
       var dm = res[0], qs = res[1];
       return collectAnswersAll(qs).then(function(collected){
         var ans = collected.rows;
-        if(collected.failed.length) toast("部分题目作答读取失败：id " + collected.failed.join("、") + "，归档可能不完整", "warn");
+        if(collected.failed.length && token === state.archiveSeq){
+          toast("部分题目作答读取失败：id " + collected.failed.join("、") + "，归档可能不完整", "warn");
+        }
         var names = {};
         dm.forEach(function(r){ if(r.nickname) names[r.nickname] = true; });
         ans.forEach(function(a){ if(a.display_name) names[a.display_name] = true; });
@@ -1545,8 +1548,10 @@
         });
       });
     }).catch(function(err){
-      if(token === state.archiveSeq) closeModal();
-      toast("归档数据获取失败：" + err.message, "warn");
+      if(token === state.archiveSeq){
+        closeModal();
+        toast("归档数据获取失败：" + err.message, "warn");
+      }
     });
   }
   function renderArchivePreview(archive, dmCount, qsCount, ansCount, failedIds){
