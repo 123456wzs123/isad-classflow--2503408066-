@@ -32,8 +32,7 @@ function makeEl() {
   };
 }
 
-function loadClassFlow() {
-  const src = fs.readFileSync(path.join(__dirname, "..", "classflow.js"), "utf8");
+function makeSandbox() {
   const documentStub = {
     addEventListener() {}, getElementById() { return null; }, querySelector() { return null; },
     querySelectorAll() { return []; }, createElement() { return makeEl(); },
@@ -47,7 +46,7 @@ function loadClassFlow() {
     fetch: () => Promise.reject(new Error("测试环境禁网")),
     indexedDB: undefined,
     confirm: () => false,
-    setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+    setTimeout, clearTimeout, setInterval, clearInterval,
     JSON, Math, Date, Array, String, Number, parseInt, parseFloat, isNaN,
     encodeURIComponent, decodeURIComponent, unescape,
     URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
@@ -57,10 +56,26 @@ function loadClassFlow() {
     console
   };
   sandbox.window = sandbox;
+  return sandbox;
+}
+
+function loadScriptInSandbox(file) {
+  const sandbox = makeSandbox();
   vm.createContext(sandbox);
-  vm.runInContext(src, sandbox, { filename: "classflow.js" });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), sandbox, { filename: file });
+  return sandbox;
+}
+
+function loadClassFlow() {
+  const sandbox = loadScriptInSandbox("classflow.js");
   if (!sandbox.window.ClassFlow) throw new Error("classflow.js 未导出 window.ClassFlow");
   return sandbox.window.ClassFlow;
+}
+
+function loadClassFlowCloud() {
+  const sandbox = loadScriptInSandbox("classflow-cloud.js");
+  if (!sandbox.window.ClassFlowCloud) throw new Error("classflow-cloud.js 未导出 window.ClassFlowCloud");
+  return sandbox.window.ClassFlowCloud;
 }
 
 (async function main() {
@@ -223,6 +238,27 @@ function loadClassFlow() {
     ];
     const s = CF.computeAnswerStats(rows, 4, 0);
     eq([s.valid, s.invalid, s.uniqueNames, s.duplicates], [2, 1, 1, 1]);
+  });
+
+  await test("轮询：失败触发 onError 且 stop 后停止", async () => {
+    const CFC = loadClassFlowCloud();
+    let fails = 0, runs = 0;
+    const stop = CFC.poll(function () { runs++; return Promise.reject(new Error("mock 失败")); }, 5, function () { fails++; });
+    await new Promise((r) => setTimeout(r, 40));
+    stop();
+    const after = runs;
+    await new Promise((r) => setTimeout(r, 30));
+    eq(runs, after, "停止后仍在轮询");
+    if (fails < 2) throw new Error("失败回调次数不足：" + fails);
+  });
+
+  await test("同步种子：翻页取到最大 id", async () => {
+    const pages = [[{ id: 1 }, { id: 2 }, { id: 3 }], [{ id: 4 }, { id: 5 }]];
+    let calls = 0;
+    const r = await CF.seedCursor(function () { return Promise.resolve(pages[calls++] || []); }, 3);
+    eq(r.id, 5);
+    eq(calls, 2);
+    eq(r.last.id, 5);
   });
 
   await test("mock：弹幕写入后按 id 增量拉取（天然去重）", async () => {

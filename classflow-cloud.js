@@ -175,11 +175,13 @@
   }
 
   /* ---------------- 轮询调度 ---------------- */
-  function poll(task, ms){
+  function poll(task, ms, onError){
     var timer = null, stopped = false;
     function run(){
       if(stopped) return;
-      Promise.resolve().then(task).catch(function(){});
+      Promise.resolve().then(task).catch(function(e){
+        if(typeof onError === "function") onError(e);
+      });
     }
     run();
     timer = setInterval(run, ms || CFG.pollMs);

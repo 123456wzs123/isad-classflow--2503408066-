@@ -36,7 +36,7 @@
     rosterView: {filter:"全部", keyword:""},
     xlsxPromise: null,
     githubToken: "",
-    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, dmList:[]}
+    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, dmList:[], fail:{dm:0, q:0}, degraded:false, startToken:0}
   };
 
   function cloud(){ return window.ClassFlowCloud || null; }
@@ -694,6 +694,7 @@
         }).catch(function(err){ toast(err.message, "warn"); });
       }
       else if(a === "liveSend") sendLive();
+      else if(a === "liveRetry"){ hideSyncBanner(); startLiveSync(); toast("正在重试同步…"); }
       else if(a === "liveBack") openTeacherPanel(liveIdentity());
       else if(a === "save") openUploadModal();
       else if(a === "doUpload") performUpload();
@@ -1065,34 +1066,114 @@
     toast("已进入课堂：" + (room || cloud().config.defaultRoom));
   }
   function stopLiveSync(){
+    state.live.startToken = (state.live.startToken || 0) + 1;
+    state.live.lastQuestion = null;
     if(state.live.dmStop){ state.live.dmStop(); state.live.dmStop = null; }
     if(state.live.qStop){ state.live.qStop(); state.live.qStop = null; }
+  }
+  function seedCursor(fetchPage, pageSize){
+    var cursor = 0, guard = 0, last = null;
+    function step(){
+      return fetchPage(cursor).then(function(rows){
+        if(!rows || !rows.length) return;
+        cursor = rows[rows.length - 1].id;
+        last = rows[rows.length - 1];
+        if(rows.length < pageSize || ++guard >= 10) return;
+        return step();
+      });
+    }
+    return step().then(function(){ return {id: cursor, last: last}; });
+  }
+  function handleDanmakuRows(rows, id){
+    if(!rows || !rows.length) return;
+    rows.forEach(function(r){
+      state.live.lastDm = Math.max(state.live.lastDm, r.id);
+      if(r.visible !== false && (id.role === "teacher" || r.nickname !== id.nickname)) shoot(r.content);
+    });
+    if(id.role === "teacher") refreshTeacherList();
+  }
+  function handleQuestionRows(rows, id){
+    if(!rows || !rows.length) return;
+    rows.forEach(function(r){ state.live.lastQ = Math.max(state.live.lastQ, r.id); });
+    if(id.role === "student") showIncomingQuestion(rows[rows.length - 1]);
+    else refreshTeacherList();
+  }
+  function syncBannerBox(){
+    var m = state.modal;
+    if(!m || m.hidden) return null;
+    var body = m.querySelector(".cf-modal-body");
+    if(!body || !body.querySelector(".cf-live-head")) return null;
+    var el = byId("cfSyncBanner");
+    if(!el){
+      el = document.createElement("div");
+      el.id = "cfSyncBanner";
+      el.className = "cf-sync-banner";
+      el.innerHTML = '<span>课堂同步连续失败，已暂停。请检查网络。</span>' +
+        '<button type="button" class="cf-btn ghost" data-cf-modal="liveRetry">重试</button>';
+      body.insertBefore(el, body.firstChild);
+    }
+    return el;
+  }
+  function showSyncBanner(){ syncBannerBox(); }
+  function hideSyncBanner(){
+    var el = byId("cfSyncBanner");
+    if(el && el.parentNode) el.parentNode.removeChild(el);
+  }
+  function syncFailed(which){
+    if(!state.live.fail) state.live.fail = {dm:0, q:0};
+    state.live.fail[which]++;
+    if(state.live.fail[which] >= 3 && !state.live.degraded){
+      state.live.degraded = true;
+      stopLiveSync();
+      showSyncBanner();
+      toast("课堂同步已中断，请检查网络后重试", "warn");
+    }
+  }
+  function startPollers(id){
+    state.live.dmStop = cloud().poll(function(){
+      return cloud().fetchDanmaku(state.live.lastDm).then(function(rows){
+        state.live.fail.dm = 0;
+        handleDanmakuRows(rows, id);
+      });
+    }, cloud().config.pollMs, function(){ syncFailed("dm"); });
+    state.live.qStop = cloud().poll(function(){
+      return cloud().fetchQuestions(state.live.lastQ).then(function(rows){
+        state.live.fail.q = 0;
+        handleQuestionRows(rows, id);
+      });
+    }, cloud().config.pollMs, function(){ syncFailed("q"); });
   }
   function startLiveSync(){
     stopLiveSync();
     var id = liveIdentity();
     if(!id || !hasCloud()) return;
-    state.live.lastDm = 0;
-    state.live.lastQ = 0;
-    state.live.dmStop = cloud().poll(function(){
-      return cloud().fetchDanmaku(state.live.lastDm).then(function(rows){
-        if(!rows.length) return;
-        rows.forEach(function(r){
-          state.live.lastDm = Math.max(state.live.lastDm, r.id);
-          if(r.visible !== false && (id.role === "teacher" || r.nickname !== id.nickname)) shoot(r.content);
-        });
-        if(id.role === "teacher") refreshTeacherList();
-      });
-    });
-    state.live.qStop = cloud().poll(function(){
-      return cloud().fetchQuestions(state.live.lastQ).then(function(rows){
-        if(!rows.length) return;
-        rows.forEach(function(r){ state.live.lastQ = Math.max(state.live.lastQ, r.id); });
-        if(id.role === "student") showIncomingQuestion(rows[rows.length - 1]);
-        else refreshTeacherList();
-      });
+    var token = ++state.live.startToken;
+    state.live.fail = {dm:0, q:0};
+    state.live.degraded = false;
+    hideSyncBanner();
+    Promise.all([
+      seedCursor(function(n){ return cloud().fetchDanmaku(n, 100); }, 100).catch(function(){ return {id:0}; }),
+      seedCursor(function(n){ return cloud().fetchQuestions(n); }, 100).catch(function(){ return {id:0}; })
+    ]).then(function(seeds){
+      if(token !== state.live.startToken) return;
+      var cur = liveIdentity();
+      if(!cur) return;
+      state.live.lastDm = (seeds[0] && seeds[0].id) || 0;
+      state.live.lastQ = (seeds[1] && seeds[1].id) || 0;
+      state.live.lastQuestion = (seeds[1] && seeds[1].last) || null;
+      if(cur.role === "student" && state.live.lastQuestion) showIncomingQuestion(state.live.lastQuestion);
+      startPollers(cur);
     });
   }
+  function refreshOnVisible(){
+    if(typeof document === "undefined" || document.visibilityState !== "visible") return;
+    var id = liveIdentity();
+    if(!id || !hasCloud()) return;
+    if(state.live.degraded){ startLiveSync(); return; }
+    cloud().fetchDanmaku(state.live.lastDm).then(function(rows){ handleDanmakuRows(rows, id); }).catch(function(){});
+    cloud().fetchQuestions(state.live.lastQ).then(function(rows){ handleQuestionRows(rows, id); }).catch(function(){});
+  }
+  document.addEventListener("visibilitychange", refreshOnVisible);
   function refreshTeacherList(){
     var m = state.modal;
     if(!m || m.hidden) return;
@@ -1143,6 +1224,7 @@
       '<h4 class="cf-h4">已发布题目</h4><div id="cfLiveQuestionList" class="cf-live-list"><div class="cf-empty">加载中…</div></div>';
     var foot = '<button type="button" class="cf-btn ghost" data-cf-modal="close">关闭</button>';
     openModal("课堂互动 · 教师端", body, foot);
+    if(state.live.degraded) showSyncBanner();
     refreshTeacherList();
     var mb = state.modal.querySelector(".cf-modal-body");
     mb.addEventListener("click", function(e){
@@ -1240,6 +1322,9 @@
       '<h4 class="cf-h4">当前题目</h4><div id="cfLiveQuestion" class="cf-q-card"><div class="cf-empty">等待教师发布题目…</div></div>' +
       '<p class="cf-sub">弹幕与题目每 2 秒自动同步；无需刷新页面。</p>';
     openModal("课堂互动 · 学生端", body, '<button type="button" class="cf-btn ghost" data-cf-modal="close">关闭</button>');
+    if(state.live.degraded) showSyncBanner();
+    state.live.currentQ = 0;
+    if(state.live.lastQuestion) showIncomingQuestion(state.live.lastQuestion);
     var f = byId("cfLiveDmText");
     f.addEventListener("keydown", function(e){ if(e.key === "Enter"){ e.preventDefault(); sendLive(); } });
   }
@@ -1371,6 +1456,7 @@
     validateRoster: validateRoster,
     computeAnswerStats: computeAnswerStats,
     csvCell: csvCell,
+    seedCursor: seedCursor,
     rosterJson: rosterJson,
     getRoster: function(){ return state.roster; }
   };
