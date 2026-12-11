@@ -22,6 +22,10 @@
   - 文件：`08-AI交互过程证明/2026-12-11-会话记录.md`、`时间日志.md`、`08-AI交互过程证明.md`、`08-AI交互过程证明/README.md`、`07-部署交付.md`、`CHANGELOG.md`
   - 原因：时间记录写成了未发生的时刻；会话记录漏记考试设计提问且未按原文标注；公开仓库残留课程自带名单未说明；部署文档仓库地址仍是占位符
   - 验证：时间与 transcript 事件时间及 `git log` 提交时间对齐；`npm test` 9/9；远端 `main` 与本地一致
+- **启用 GitHub Pages**
+  - 动作：Pages Source 设为 GitHub Actions（build_type=workflow），手动触发 `deploy-pages.yml`
+  - 原因：此前 Pages 未启用，三次 push 触发的部署均失败
+  - 验证：workflow 成功；`https://123456wzs123.github.io/isad-classflow--2503408066-/` 与 `…/html教材/index.html` 均返回 HTTP 200
 
 ## 格式示例（后续照此追加）
 
