@@ -453,6 +453,14 @@ body.cf-lock{overflow:hidden}
 .cf-issue{color:var(--mute)}
 .cf-issue.error{color:#8a3b31}
 .cf-issue.warn{color:#8a6e22}
+.cf-answer-list{border:1px solid var(--line);border-radius:10px;padding:4px 12px;margin:6px 0 10px;background:#fff}
+.cf-answer-opt{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px dashed #e6eef1;font-size:13px}
+.cf-answer-opt:last-child{border-bottom:0}
+.cf-opt-label{min-width:22px;font-weight:700;color:var(--dark)}
+.cf-answer-opt.correct .cf-opt-label{color:#1F6B5C}
+.cf-opt-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.cf-opt-count{color:var(--mute);white-space:nowrap}
+.cf-answer-correct{color:#1F6B5C;font-size:16px}
 .cf-ok{background:#eef8f4;border:1px solid #a8d8c8;border-left:4px solid #3FA796;border-radius:10px;padding:12px 14px;font-size:13.5px}
 .cf-ok b{color:#1F6B5C}
 .cf-ok p{margin:6px 0 0}

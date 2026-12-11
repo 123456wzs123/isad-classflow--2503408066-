@@ -158,6 +158,64 @@ function loadClassFlow() {
     eq(v.issues[0].line, 3);
   });
 
+  await test("统计：人数/占比/正确率", async () => {
+    const rows = [
+      { display_name: "甲", choice: 0 },
+      { display_name: "乙", choice: 0 },
+      { display_name: "丙", choice: 1 },
+      { display_name: "丁", choice: 3 }
+    ];
+    const s = CF.computeAnswerStats(rows, 4, 0);
+    eq(s.counts, [2, 1, 0, 1]);
+    eq(s.percentages, [50, 25, 0, 25]);
+    eq(s.correctRate, 50);
+    eq([s.total, s.valid, s.invalid], [4, 4, 0]);
+  });
+
+  await test("统计：无效选项过滤且不计入占比", async () => {
+    const rows = [
+      { display_name: "甲", choice: 0 },
+      { display_name: "乙", choice: 9 },
+      { display_name: "丙", choice: -1 }
+    ];
+    const s = CF.computeAnswerStats(rows, 4, 0);
+    eq([s.total, s.valid, s.invalid], [3, 1, 2]);
+    eq(s.percentages, [100, 0, 0, 0]);
+    eq(s.correctRate, 100);
+  });
+
+  await test("统计：正确答案未知时正确率为 null", async () => {
+    const s = CF.computeAnswerStats([{ display_name: "甲", choice: 1 }], 4, -1);
+    eq(s.correctRate, null);
+    eq(s.answerIndex, -1);
+  });
+
+  await test("统计：无作答时全为 0", async () => {
+    const s = CF.computeAnswerStats([], 4, 0);
+    eq([s.total, s.valid, s.correctRate, s.duplicates], [0, 0, null, 0]);
+  });
+
+  await test("统计：同一昵称重复作答计数", async () => {
+    const rows = [
+      { display_name: "甲", choice: 0 },
+      { display_name: "甲", choice: 1 },
+      { display_name: "乙", choice: 0 }
+    ];
+    const s = CF.computeAnswerStats(rows, 4, 0);
+    eq([s.uniqueNames, s.duplicates], [2, 1]);
+    eq(s.correctRate, 67);
+  });
+
+  await test("统计：重复计数只算有效作答的昵称", async () => {
+    const rows = [
+      { display_name: "甲", choice: 0 },
+      { display_name: "甲", choice: 1 },
+      { display_name: "乙", choice: 9 }
+    ];
+    const s = CF.computeAnswerStats(rows, 4, 0);
+    eq([s.valid, s.invalid, s.uniqueNames, s.duplicates], [2, 1, 1, 1]);
+  });
+
   await test("mock：弹幕写入后按 id 增量拉取（天然去重）", async () => {
     const c = createMockCloud();
     c.setIdentity("student", "T1", "小明");

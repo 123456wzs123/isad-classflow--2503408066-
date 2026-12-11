@@ -34,6 +34,10 @@
   - 文件：`classflow.js`（保留前导空行以对齐源行号；JSON 检测改用 `trimStart`）、`tests/run-tests.js`（新增前导空行用例）、`06-测试报告.md`（TC-01-4 预期与执行一致）、`04-详细设计.md`（行号说明）
   - 原因：复核发现首部空行会导致行号偏移；测试用例命名与实际夹具不符；用例设计行与执行记录不一致
   - 验证：`node --check classflow.js` 通过；`npm test` 16/16；JSON 解析回归用例通过
+- **A4 答题统计增强**
+  - 文件：`classflow.js`（`computeAnswerStats` 纯函数、答案键本机缓存、`showStats` 重写、CSV 导出、`downloadFile`）、`style.css`（统计行样式）、`tests/run-tests.js`（6 个统计用例）
+  - 行为：各选项人数/占比/正确率、无效作答单独计数、重复作答提示、空状态、CSV（BOM）导出；答案键仅存教师本机，不扩展云端接口
+  - 验证：`node --check classflow.js` 通过；`npm test` 22/22；Playwright + 本地 mock 实测（发布→答题→统计→导出、空状态），截图与 CSV 样例存 `05-实施成果/证据/`
 
 ## 格式示例（后续照此追加）
 
