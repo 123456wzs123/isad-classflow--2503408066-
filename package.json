@@ -1,0 +1,7 @@
+{
+  "name": "isad-classflow-exam",
+  "private": true,
+  "scripts": {
+    "test": "node tests/run-tests.js"
+  }
+}

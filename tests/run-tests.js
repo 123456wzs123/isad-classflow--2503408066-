@@ -1,0 +1,131 @@
+// 本地断言测试：node tests/run-tests.js
+// 覆盖当前已有的纯逻辑（名单解析）；A1/A2/A4 实现后在此追加用例。
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const { createMockCloud } = require("./mock-cloud");
+
+let pass = 0, fail = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    pass++;
+    console.log("PASS  " + name);
+  } catch (e) {
+    fail++;
+    console.log("FAIL  " + name + "\n      " + e.message);
+  }
+}
+function eq(actual, expected, label) {
+  const a = JSON.stringify(actual), b = JSON.stringify(expected);
+  if (a !== b) throw new Error((label || "值不相等") + "：期望 " + b + "，实际 " + a);
+}
+
+function makeEl() {
+  return {
+    hidden: true, className: "", textContent: "", innerHTML: "", value: "",
+    style: {}, classList: { add() {}, remove() {}, toggle() {} },
+    setAttribute() {}, getAttribute() { return null; }, appendChild() {}, remove() {},
+    addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+    focus() {}, matches() { return false; }
+  };
+}
+
+function loadClassFlow() {
+  const src = fs.readFileSync(path.join(__dirname, "..", "classflow.js"), "utf8");
+  const documentStub = {
+    addEventListener() {}, getElementById() { return null; }, querySelector() { return null; },
+    querySelectorAll() { return []; }, createElement() { return makeEl(); },
+    body: { appendChild() {}, classList: { add() {}, remove() {} } },
+    head: { appendChild() {} }, scripts: []
+  };
+  const sandbox = {
+    document: documentStub,
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+    fetch: () => Promise.reject(new Error("测试环境禁网")),
+    indexedDB: undefined,
+    confirm: () => false,
+    setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
+    JSON, Math, Date, Array, String, Number, parseInt, parseFloat, isNaN,
+    encodeURIComponent, decodeURIComponent, unescape,
+    URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
+    Blob: function () {},
+    TextEncoder,
+    btoa: (s) => Buffer.from(s, "binary").toString("base64"),
+    console
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox, { filename: "classflow.js" });
+  if (!sandbox.window.ClassFlow) throw new Error("classflow.js 未导出 window.ClassFlow");
+  return sandbox.window.ClassFlow;
+}
+
+(async function main() {
+  const CF = loadClassFlow();
+
+  await test("解析：中文逗号 + 表头", async () => {
+    const p = CF.parseText("序号，学号，姓名，专业\n1，2503408001，张三，信息资源管理");
+    eq(p.hasHeader, true);
+    eq(p.header, ["序号", "学号", "姓名", "专业"]);
+    eq(p.rows, [["1", "2503408001", "张三", "信息资源管理"]]);
+  });
+
+  await test("解析：JSON 输入", async () => {
+    const p = CF.parseText('[{"学号":"2503408099","姓名":"测试","专业":"档案学"}]');
+    eq(p.rows.length, 1);
+    eq(p.rows[0][1], "2503408099");
+  });
+
+  await test("解析：CSV 引号内逗号", async () => {
+    const p = CF.parseText('学号,姓名,专业\n2503408001,"张三, Jr.",信息资源管理');
+    eq(p.rows[0][1], "张三, Jr.");
+  });
+
+  await test("解析：TSV 无表头自动映射", async () => {
+    const p = CF.parseText("1\t2503408001\t张三\t信息资源管理\n2\t2503408002\t李四\t档案学");
+    eq(p.hasHeader, false);
+    eq(CF.guessMapping(p), { "序号": 0, "学号": 1, "姓名": 2, "专业": 3 });
+  });
+
+  await test("解析：空文本", async () => {
+    const p = CF.parseText("");
+    eq([p.header.length, p.rows.length, p.hasHeader], [0, 0, false]);
+  });
+
+  await test("mock：弹幕写入后按 id 增量拉取（天然去重）", async () => {
+    const c = createMockCloud();
+    c.setIdentity("student", "T1", "小明");
+    await c.sendDanmaku("第一条");
+    await c.sendDanmaku("第二条");
+    const first = await c.fetchDanmaku(0);
+    eq(first.map((r) => r.content), ["第一条", "第二条"]);
+    const inc = await c.fetchDanmaku(first[0].id);
+    eq(inc.map((r) => r.content), ["第二条"]);
+  });
+
+  await test("mock：非教师调用隐藏弹幕被拒绝", async () => {
+    const c = createMockCloud();
+    c.setIdentity("student", "T1", "小明");
+    await c.sendDanmaku("hi");
+    let rejected = false;
+    try { await c.hideDanmaku(1); } catch (e) { rejected = /仅教师/.test(e.message); }
+    eq(rejected, true);
+  });
+
+  await test("mock：故障注入可模拟网络失败", async () => {
+    const c = createMockCloud();
+    c.setIdentity("student", "T1", "小明");
+    c.failNext(1);
+    let failed = false;
+    try { await c.sendDanmaku("会失败"); } catch (e) { failed = /mock 故障注入/.test(e.message); }
+    eq(failed, true);
+    const row = await c.sendDanmaku("会成功");
+    eq(row.length, 1);
+  });
+
+  console.log("\n结果：通过 " + pass + "，失败 " + fail);
+  process.exit(fail ? 1 : 0);
+})();
