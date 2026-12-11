@@ -66,10 +66,14 @@ function loadScriptInSandbox(file) {
   return sandbox;
 }
 
-function loadClassFlow() {
+function loadClassFlowSandbox() {
   const sandbox = loadScriptInSandbox("classflow.js");
   if (!sandbox.window.ClassFlow) throw new Error("classflow.js 未导出 window.ClassFlow");
-  return sandbox.window.ClassFlow;
+  return sandbox;
+}
+
+function loadClassFlow() {
+  return loadClassFlowSandbox().window.ClassFlow;
 }
 
 function loadClassFlowCloud() {
@@ -250,6 +254,26 @@ function loadClassFlowCloud() {
     await new Promise((r) => setTimeout(r, 30));
     eq(runs, after, "停止后仍在轮询");
     if (fails < 2) throw new Error("失败回调次数不足：" + fails);
+  });
+
+  await test("同步：种子失败进入降级且不启动轮询，恢复后重试成功", async () => {
+    const sandbox = loadClassFlowSandbox();
+    const CF = sandbox.window.ClassFlow;
+    let polls = 0, fail = true;
+    sandbox.window.ClassFlowCloud = {
+      config: { defaultRoom: "ISAD", pollMs: 5 },
+      getIdentity: () => ({ role: "student", room: "T1", nickname: "甲" }),
+      fetchDanmaku: () => (fail ? Promise.reject(new Error("net")) : Promise.resolve([])),
+      fetchQuestions: () => (fail ? Promise.reject(new Error("net")) : Promise.resolve([])),
+      poll: () => { polls++; return () => {}; }
+    };
+    CF.startLiveSync();
+    await new Promise((r) => setTimeout(r, 10));
+    eq([CF.getLiveState().degraded, polls], [true, 0]);
+    fail = false;
+    CF.startLiveSync();
+    await new Promise((r) => setTimeout(r, 10));
+    eq([CF.getLiveState().degraded, polls], [false, 2]);
   });
 
   await test("同步种子：失败时拒绝，不回退到 0", async () => {

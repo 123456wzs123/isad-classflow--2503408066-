@@ -1469,6 +1469,8 @@
     computeAnswerStats: computeAnswerStats,
     csvCell: csvCell,
     seedCursor: seedCursor,
+    startLiveSync: startLiveSync,
+    getLiveState: function(){ return state.live; },
     rosterJson: rosterJson,
     getRoster: function(){ return state.roster; }
   };
