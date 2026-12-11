@@ -211,6 +211,8 @@ function loadClassFlow() {
     eq(CF.csvCell('a,"b"'), '"a,""b"""');
     eq(CF.csvCell("=SUM(1,2)"), "\"'=SUM(1,2)\"");
     eq(CF.csvCell("-1"), "'-1");
+    eq(CF.csvCell("+1"), "'+1");
+    eq(CF.csvCell("@x"), "'@x");
   });
 
   await test("统计：重复计数只算有效作答的昵称", async () => {
