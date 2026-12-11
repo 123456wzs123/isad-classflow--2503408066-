@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClassFlow 演示模式（本地 mock）</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0E2F3A; }
+  iframe { border: 0; width: 100%; height: 100%; display: block; background: #fff; }
+  .demo-badge {
+    position: fixed; left: 12px; bottom: 12px; z-index: 99;
+    background: #fff6e5; color: #8a6e22; border: 1px solid #e8cf8b;
+    border-radius: 8px; padding: 6px 10px; font: 12px/1.5 system-ui, sans-serif;
+    box-shadow: 0 2px 8px rgba(0,0,0,.15);
+  }
+  .demo-panel {
+    position: fixed; right: 12px; top: 12px; z-index: 99;
+    background: #fff; border: 1px solid #d8e3e8; border-radius: 10px;
+    padding: 10px 12px; font: 12px/1.6 system-ui, sans-serif;
+    box-shadow: 0 4px 14px rgba(0,0,0,.18); width: 220px;
+  }
+  .demo-panel h4 { margin: 0 0 6px; font-size: 13px; color: #123; }
+  .demo-panel p { margin: 0 0 8px; color: #667; }
+  .demo-panel button {
+    display: block; width: 100%; margin: 4px 0; padding: 6px 8px;
+    border: 1px solid #cfdde3; border-radius: 6px; background: #f7fbfc;
+    color: #123; cursor: pointer; font: inherit;
+  }
+  .demo-panel button:hover { border-color: #15a08a; color: #0d6f5f; }
+  .demo-panel .hint { color: #889; font-size: 11px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<iframe id="app" src="index.html" title="ClassFlow 演示"></iframe>
+<div class="demo-badge">演示模式：本地 mock，不写生产云端 / 仓库</div>
+<div class="demo-panel">
+  <h4>演示助手</h4>
+  <p>仅用于现场演示，数据保存在本页内存。</p>
+  <button type="button" id="seedAnswers">模拟 4 份学生作答</button>
+  <button type="button" id="offline">模拟网络中断</button>
+  <button type="button" id="online">恢复网络</button>
+  <div class="hint">先以教师身份发布 1 道题，再点「模拟作答」，然后在教师端点「答题统计」。</div>
+  <div class="hint" id="demoStatus"></div>
+</div>
+<script>
+(function () {
+  var frame = document.getElementById('app');
+  frame.addEventListener('load', function inject() {
+    var w = frame.contentWindow;
+    if (!w || !w.ClassFlowCloud) { setTimeout(function () { frame.dispatchEvent(new Event('load')); }, 100); return; }
+
+    var tables = { dm: [], qs: [], ans: [] };
+    var seq = { dm: 0, qs: 0, ans: 0 };
+    var identity = null;
+    var failing = false;
+    function clone(x) { return JSON.parse(JSON.stringify(x)); }
+    function cloneRoom() { return identity ? identity.room : 'T1'; }
+
+    var mock = {
+      config: { defaultRoom: 'ISAD', teacherCode: 'isad-teacher-2026', pollMs: 2000 },
+      ready: function () { return Promise.resolve(true); },
+      getIdentity: function () { return identity; },
+      setIdentity: function (role, room, nick) {
+        identity = { role: role, room: (room || 'T1').trim(), nickname: nick };
+        return identity;
+      },
+      clearIdentity: function () { identity = null; },
+      checkTeacherCode: function (code) { return String(code || '').trim() === 'isad-teacher-2026'; },
+      sendDanmaku: function (text) {
+        var row = { id: ++seq.dm, room: cloneRoom(), content: text, nickname: identity.nickname, visible: true, created_at: new Date().toISOString() };
+        tables.dm.push(row);
+        return Promise.resolve([clone(row)]);
+      },
+      fetchDanmaku: function (since, limit) {
+        if (failing) return Promise.reject(new Error('demo 网络中断'));
+        var n = parseInt(since, 10) || 0;
+        return Promise.resolve(tables.dm.filter(function (r) { return r.room === cloneRoom() && r.id > n; }).slice(0, limit || 50));
+      },
+      hideDanmaku: function (id) {
+        tables.dm.forEach(function (r) { if (r.id === Number(id)) r.visible = false; });
+        return Promise.resolve([]);
+      },
+      publishQuestion: function (q) {
+        if (!identity || identity.role !== 'teacher') return Promise.reject(new Error('仅教师可发布题目'));
+        var row = { id: ++seq.qs, room: cloneRoom(), stem: q.stem, options: JSON.stringify(q.options), published: true, created_at: new Date().toISOString() };
+        tables.qs.push(row);
+        return Promise.resolve([clone(row)]);
+      },
+      fetchQuestions: function (since) {
+        if (failing) return Promise.reject(new Error('demo 网络中断'));
+        var n = parseInt(since, 10) || 0;
+        return Promise.resolve(tables.qs.filter(function (r) { return r.room === cloneRoom() && r.published && r.id > n; }));
+      },
+      withdrawQuestion: function () { return Promise.resolve([]); },
+      submitAnswer: function (qid, choice) {
+        var row = { id: ++seq.ans, question_id: parseInt(qid, 10), room: cloneRoom(), display_name: identity.nickname, choice: parseInt(choice, 10), created_at: new Date().toISOString() };
+        tables.ans.push(row);
+        return Promise.resolve([clone(row)]);
+      },
+      fetchAnswers: function (qid) {
+        if (failing) return Promise.reject(new Error('demo 网络中断'));
+        return Promise.resolve(tables.ans.filter(function (r) { return r.question_id === parseInt(qid, 10); }));
+      },
+      poll: function (task, ms, onError) {
+        var timer = null, stopped = false;
+        function run() {
+          if (stopped) return;
+          Promise.resolve().then(task).catch(function (e) { if (typeof onError === 'function') onError(e); });
+        }
+        run();
+        timer = setInterval(run, ms || 2000);
+        return function () { stopped = true; clearInterval(timer); };
+      }
+    };
+    w.ClassFlowCloud = mock;
+
+    // GitHub Contents API 演示桩：不写真实仓库
+    var origFetch = w.fetch;
+    w.fetch = function (url, opts) {
+      var u = String(url);
+      if (u.indexOf('api.github.com') > -1) {
+        var method = (opts && opts.method) || 'GET';
+        if (method === 'GET') return Promise.resolve({ status: 404, ok: false, json: function () { return Promise.resolve({}); } });
+        return Promise.resolve({ status: 201, ok: true, json: function () { return Promise.resolve({ content: {}, commit: { sha: 'demo' } }); } });
+      }
+      return origFetch.apply(w, arguments);
+    };
+
+    var statusEl = document.getElementById('demoStatus');
+    function say(msg) { if (statusEl) statusEl.textContent = msg; }
+    document.getElementById('seedAnswers').onclick = function () {
+      if (!tables.qs.length) { say('请先在教师端发布一道题'); return; }
+      var qid = tables.qs[tables.qs.length - 1].id;
+      var teacher = identity ? clone(identity) : { role: 'teacher', room: 'T1', nickname: '老师' };
+      var people = [['甲', 0], ['乙', 0], ['丙', 1], ['丁', 9]];
+      Promise.all(people.map(function (p) {
+        mock.setIdentity('student', teacher.room, p[0]);
+        return mock.submitAnswer(qid, p[1]);
+      })).then(function () {
+        mock.setIdentity(teacher.role, teacher.room, teacher.nickname);
+        say('已模拟 4 份作答（含 1 份无效），请在教师端点「答题统计」。');
+      });
+    };
+    document.getElementById('offline').onclick = function () { failing = true; say('已模拟网络中断，约 6 秒后教师端出现降级提示。'); };
+    document.getElementById('online').onclick = function () { failing = false; say('网络已恢复，请点降级条上的「重试」。'); };
+
+    w.__demo = { mock: mock, tables: tables };
+  });
+})();
+</script>
+</body>
+</html>
