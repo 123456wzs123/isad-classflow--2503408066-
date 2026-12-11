@@ -1087,6 +1087,7 @@
   function handleDanmakuRows(rows, id){
     if(!rows || !rows.length) return;
     rows.forEach(function(r){
+      if(r.id <= state.live.lastDm) return;
       state.live.lastDm = Math.max(state.live.lastDm, r.id);
       if(r.visible !== false && (id.role === "teacher" || r.nickname !== id.nickname)) shoot(r.content);
     });
@@ -1095,7 +1096,8 @@
   function handleQuestionRows(rows, id){
     if(!rows || !rows.length) return;
     rows.forEach(function(r){ state.live.lastQ = Math.max(state.live.lastQ, r.id); });
-    if(id.role === "student") showIncomingQuestion(rows[rows.length - 1]);
+    state.live.lastQuestion = rows[rows.length - 1];
+    if(id.role === "student") showIncomingQuestion(state.live.lastQuestion);
     else refreshTeacherList();
   }
   function syncBannerBox(){
@@ -1152,15 +1154,25 @@
     state.live.degraded = false;
     hideSyncBanner();
     Promise.all([
-      seedCursor(function(n){ return cloud().fetchDanmaku(n, 100); }, 100).catch(function(){ return {id:0}; }),
-      seedCursor(function(n){ return cloud().fetchQuestions(n); }, 100).catch(function(){ return {id:0}; })
+      seedCursor(function(n){ return cloud().fetchDanmaku(n, 100); }, 100)
+        .then(function(x){ return {ok:true, id:x.id, last:x.last}; })
+        .catch(function(){ return {ok:false, id:0, last:null}; }),
+      seedCursor(function(n){ return cloud().fetchQuestions(n); }, 100)
+        .then(function(x){ return {ok:true, id:x.id, last:x.last}; })
+        .catch(function(){ return {ok:false, id:0, last:null}; })
     ]).then(function(seeds){
       if(token !== state.live.startToken) return;
       var cur = liveIdentity();
       if(!cur) return;
-      state.live.lastDm = (seeds[0] && seeds[0].id) || 0;
-      state.live.lastQ = (seeds[1] && seeds[1].id) || 0;
-      state.live.lastQuestion = (seeds[1] && seeds[1].last) || null;
+      if(!seeds[0].ok || !seeds[1].ok){
+        state.live.degraded = true;
+        showSyncBanner();
+        toast("无法读取课堂进度，请检查网络后重试", "warn");
+        return;
+      }
+      state.live.lastDm = seeds[0].id || 0;
+      state.live.lastQ = seeds[1].id || 0;
+      state.live.lastQuestion = seeds[1].last || null;
       if(cur.role === "student" && state.live.lastQuestion) showIncomingQuestion(state.live.lastQuestion);
       startPollers(cur);
     });

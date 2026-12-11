@@ -252,6 +252,17 @@ function loadClassFlowCloud() {
     if (fails < 2) throw new Error("失败回调次数不足：" + fails);
   });
 
+  await test("同步种子：失败时拒绝，不回退到 0", async () => {
+    let calls = 0, rejected = false;
+    try {
+      await CF.seedCursor(function () {
+        calls++;
+        return calls === 1 ? Promise.resolve([{ id: 3 }]) : Promise.reject(new Error("net"));
+      }, 1);
+    } catch (e) { rejected = true; }
+    eq(rejected, true);
+  });
+
   await test("同步种子：翻页取到最大 id", async () => {
     const pages = [[{ id: 1 }, { id: 2 }, { id: 3 }], [{ id: 4 }, { id: 5 }]];
     let calls = 0;
