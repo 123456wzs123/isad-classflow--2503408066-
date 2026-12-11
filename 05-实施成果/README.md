@@ -53,7 +53,7 @@
 - 归档内容（路径 `classroom-data/<课堂号>/<YYYY-MM-DD>/`）：
   - `attendance.json`：序号、**学号掩码**（前 4 后 2）、姓名、状态、备注
   - `danmaku.json`：id、**昵称 SHA-256 前 16 位**、内容、可见、时间
-  - `questions.json`：id、题干、选项、正确答案、状态、时间（教师归档，含答案）
+  - `questions.json`：id、题干、选项、正确答案、已发布、时间（教师归档；答案键依赖本机发布缓存）
   - `answers.csv`：题目ID、选项、答者哈希、是否正确、时间（UTF-8 BOM）
   - `summary.json`：人数/弹幕/题目/作答计数与每题正确率
 - 上传：教师输入/沿用 PAT，逐文件 `getOnlineSha → putOnline`；同课堂同日再次归档覆盖同名文件；commit message 含归档目录

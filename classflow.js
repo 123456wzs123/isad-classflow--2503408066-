@@ -37,7 +37,8 @@
     xlsxPromise: null,
     githubToken: "",
     live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, dmList:[], fail:{dm:0, q:0}, degraded:false, startToken:0},
-    archive: null
+    archive: null,
+    archiveSeq: 0
   };
 
   function cloud(){ return window.ClassFlowCloud || null; }
@@ -795,6 +796,7 @@
       }
       else if(a === "liveSend") sendLive();
       else if(a === "archiveCollect"){ openArchive(); }
+      else if(a === "archiveCancel"){ state.archiveSeq = (state.archiveSeq || 0) + 1; closeModal(); }
       else if(a === "archiveUpload"){ performArchiveUpload(); }
       else if(a === "liveRetry"){ hideSyncBanner(); startLiveSync(); toast("正在重试同步…"); }
       else if(a === "liveBack") openTeacherPanel(liveIdentity());
@@ -1501,28 +1503,37 @@
     return step();
   }
   function collectAnswersAll(qs){
+    var failed = [];
     return Promise.all(qs.map(function(q){
-      return cloud().fetchAnswers(q.id).catch(function(){ return []; });
+      return cloud().fetchAnswers(q.id).catch(function(){ failed.push(q.id); return []; });
     })).then(function(arr){
       var out = [];
       arr.forEach(function(rows){ out = out.concat(rows || []); });
-      return out;
+      return {rows: out, failed: failed};
     });
+  }
+  function utf8Size(s){
+    try { return new TextEncoder().encode(s).length; } catch(e){ return s.length; }
   }
   function openArchive(){
     var id = liveIdentity();
     if(!id){ toast("请先进入课堂", "warn"); return; }
-    openModal("课堂数据归档", '<p class="cf-sub">正在汇总本堂课数据…</p>', '<button type="button" class="cf-btn ghost" data-cf-modal="close">取消</button>');
+    var token = (state.archiveSeq || 0) + 1;
+    state.archiveSeq = token;
+    openModal("课堂数据归档", '<p class="cf-sub">正在汇总本堂课数据…</p>', '<button type="button" class="cf-btn ghost" data-cf-modal="archiveCancel">取消</button>');
     var room = id.room;
     Promise.all([collectDanmakuAll(), collectQuestionsAll()]).then(function(res){
       var dm = res[0], qs = res[1];
-      return collectAnswersAll(qs).then(function(ans){
+      return collectAnswersAll(qs).then(function(collected){
+        var ans = collected.rows;
+        if(collected.failed.length) toast("部分题目作答读取失败：id " + collected.failed.join("、") + "，归档可能不完整", "warn");
         var names = {};
         dm.forEach(function(r){ if(r.nickname) names[r.nickname] = true; });
         ans.forEach(function(a){ if(a.display_name) names[a.display_name] = true; });
         return Promise.all(Object.keys(names).map(function(n){
           return hashText(n).then(function(h){ return [n, h]; });
         })).then(function(pairs){
+          if(token !== state.archiveSeq) return;
           var map = {};
           pairs.forEach(function(p){ map[p[0]] = p[1]; });
           var archive = buildArchive({
@@ -1530,20 +1541,26 @@
             roster: state.roster.学生, danmaku: dm, questions: qs, answers: ans
           }, function(n){ return map[n] || fallbackHash(String(n == null ? "" : n)); });
           state.archive = archive;
-          renderArchivePreview(archive, dm.length, qs.length, ans.length);
+          renderArchivePreview(archive, dm.length, qs.length, ans.length, collected.failed);
         });
       });
-    }).catch(function(err){ toast("归档数据获取失败：" + err.message, "warn"); });
+    }).catch(function(err){
+      if(token === state.archiveSeq) closeModal();
+      toast("归档数据获取失败：" + err.message, "warn");
+    });
   }
-  function renderArchivePreview(archive, dmCount, qsCount, ansCount){
+  function renderArchivePreview(archive, dmCount, qsCount, ansCount, failedIds){
     var token = getToken();
     var list = archive.files.map(function(f){
       return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(f.path) + "</span>" +
-        '<span class="cf-dm-text">' + f.text.length + " 字节</span></div>";
+        '<span class="cf-dm-text">' + utf8Size(f.text) + " 字节</span></div>";
     }).join("");
     var body =
       '<p class="cf-sub">写入仓库 <code>main</code>：<code>' + esc(archive.base) + "</code>（弹幕 " + dmCount +
-        "、题目 " + qsCount + "、作答 " + ansCount + "）。学号已掩码、昵称已哈希。</p>" +
+        "、题目 " + qsCount + "、作答 " + ansCount + "）。学号已掩码、昵称已哈希。归档范围为该课堂号下全部已发布题目与弹幕（弹幕最多 1000 条）。</p>" +
+      (failedIds && failedIds.length
+        ? '<p class="cf-sub">⚠ 以下题目作答读取失败，归档不完整：id ' + esc(failedIds.join("、")) + "</p>"
+        : "") +
       '<label class="cf-field"><span>GitHub Personal Access Token</span>' +
         '<input type="password" id="cfArchiveToken" autocomplete="off" spellcheck="false" value="' + esc(token) + '" placeholder="ghp_… 或 github_pat_…"></label>' +
       '<div class="cf-live-list">' + list + "</div>" +
@@ -1561,6 +1578,8 @@
     var files = archive.files.slice();
     var total = files.length;
     var done = 0;
+    var btn = document.querySelector('#cfModal [data-cf-modal="archiveUpload"]');
+    if(btn){ btn.disabled = true; btn.textContent = "上传中…"; }
     function next(){
       if(!files.length){
         toast("归档完成：" + done + " 个文件");
@@ -1575,6 +1594,7 @@
         if(status) status.textContent = "已上传 " + done + "/" + total + "：" + f.path;
         next();
       }).catch(function(err){
+        if(btn){ btn.disabled = false; btn.textContent = "上传归档"; }
         if(status) status.textContent = "上传失败：" + err.message;
         toast("归档上传失败：" + err.message, "warn");
       });
