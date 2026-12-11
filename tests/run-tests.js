@@ -143,12 +143,19 @@ function loadClassFlow() {
     if (!/已有名单/.test(v.issues[0].message)) throw new Error(v.issues[0].message);
   });
 
-  await test("校验：空行计入跳过且行号保留", async () => {
+  await test("校验：空记录行计入跳过且行号保留", async () => {
     const p = CF.parseText("学号,姓名\n,,\n2503408001,张三");
     const v = CF.validateRoster(p, CF.guessMapping(p), []);
     eq([v.stats.ok, v.stats.empty], [1, 1]);
     eq(v.issues[0].line, 2);
     eq(v.rows[0].学号, "2503408001");
+  });
+
+  await test("解析：前导空行不导致行号偏移", async () => {
+    const p = CF.parseText("\n学号,姓名\n25abc08003,李四");
+    eq(p.lineNos, [3]);
+    const v = CF.validateRoster(p, CF.guessMapping(p), []);
+    eq(v.issues[0].line, 3);
   });
 
   await test("mock：弹幕写入后按 id 增量拉取（天然去重）", async () => {

@@ -30,6 +30,10 @@
   - 文件：`classflow.js`（`parseRosterText` 记录行号、新增 `validateRoster`、预览校验、导入汇总）、`style.css`（校验样式）、`tests/run-tests.js`（6 个校验用例）
   - 行为：重复学号/非法学号带行号提示并跳过；专业空填「未填写」；预览与导入均显示成功/跳过计数
   - 验证：`node --check classflow.js` 通过；`npm test` 15/15；本地 Playwright 实测（预览高亮、跳过统计、追加去重），截图存 `05-实施成果/证据/`
+- **A1 复核修正**
+  - 文件：`classflow.js`（保留前导空行以对齐源行号；JSON 检测改用 `trimStart`）、`tests/run-tests.js`（新增前导空行用例）、`06-测试报告.md`（TC-01-4 预期与执行一致）、`04-详细设计.md`（行号说明）
+  - 原因：复核发现首部空行会导致行号偏移；测试用例命名与实际夹具不符；用例设计行与执行记录不一致
+  - 验证：`node --check classflow.js` 通过；`npm test` 16/16；JSON 解析回归用例通过
 
 ## 格式示例（后续照此追加）
 

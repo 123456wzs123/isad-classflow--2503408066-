@@ -129,11 +129,12 @@
     });
   }
   function parseRosterText(text){
-    var t = String(text || "").trim();
-    if(!t) return {header:[], rows:[], hasHeader:false};
-    if(t.charAt(0) === "[" || t.charAt(0) === "{"){
+    var t = String(text || "").replace(/\s+$/, "");
+    if(!t.trim()) return {header:[], rows:[], hasHeader:false};
+    var probe = t.trimStart();
+    if(probe.charAt(0) === "[" || probe.charAt(0) === "{"){
       var data;
-      try { data = JSON.parse(t); }
+      try { data = JSON.parse(probe); }
       catch(e){ throw new Error("JSON 解析失败：" + e.message); }
       var arr = normalizeData(data);
       if(!arr.length) throw new Error("JSON 中没有读到学生记录");
