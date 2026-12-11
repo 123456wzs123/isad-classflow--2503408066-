@@ -95,6 +95,16 @@ function loadClassFlow() {
     eq([p.header.length, p.rows.length, p.hasHeader], [0, 0, false]);
   });
 
+  await test("解析：500 行名单耗时 <= 1 秒", async () => {
+    const lines = ["序号,学号,姓名,专业"];
+    for (let i = 1; i <= 500; i++) lines.push(i + "," + (2503408000 + i) + ",学生" + i + ",信息资源管理");
+    const t0 = Date.now();
+    const p = CF.parseText(lines.join("\n"));
+    const ms = Date.now() - t0;
+    eq(p.rows.length, 500);
+    if (ms > 1000) throw new Error("解析耗时 " + ms + "ms，超过 1000ms");
+  });
+
   await test("mock：弹幕写入后按 id 增量拉取（天然去重）", async () => {
     const c = createMockCloud();
     c.setIdentity("student", "T1", "小明");
