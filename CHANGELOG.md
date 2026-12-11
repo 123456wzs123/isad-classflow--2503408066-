@@ -38,6 +38,10 @@
   - 文件：`classflow.js`（`computeAnswerStats` 纯函数、答案键本机缓存、`showStats` 重写、CSV 导出、`downloadFile`）、`style.css`（统计行样式）、`tests/run-tests.js`（6 个统计用例）
   - 行为：各选项人数/占比/正确率、无效作答单独计数、重复作答提示、空状态、CSV（BOM）导出；答案键仅存教师本机，不扩展云端接口
   - 验证：`node --check classflow.js` 通过；`npm test` 22/22；Playwright + 本地 mock 实测（发布→答题→统计→导出、空状态），截图与 CSV 样例存 `05-实施成果/证据/`
+- **A4 复核修正**
+  - 文件：`05-实施成果/README.md`（证据文件名改为实际文件）、`classflow.js`（CSV 公式前缀中和；有效作答为 0 时单独提示）、`tests/run-tests.js`（新增 CSV 用例）
+  - 原因：复核建议——证据文件名不一致；零有效作答误报「答案未知」；公式注入低风险
+  - 验证：`node --check classflow.js` 通过；`npm test` 23/23
 
 ## 格式示例（后续照此追加）
 

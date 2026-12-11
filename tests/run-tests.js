@@ -206,6 +206,13 @@ function loadClassFlow() {
     eq(s.correctRate, 67);
   });
 
+  await test("CSV：转义引号/逗号并中和公式前缀", async () => {
+    eq(CF.csvCell("普通"), "普通");
+    eq(CF.csvCell('a,"b"'), '"a,""b"""');
+    eq(CF.csvCell("=SUM(1,2)"), "\"'=SUM(1,2)\"");
+    eq(CF.csvCell("-1"), "'-1");
+  });
+
   await test("统计：重复计数只算有效作答的昵称", async () => {
     const rows = [
       { display_name: "甲", choice: 0 },

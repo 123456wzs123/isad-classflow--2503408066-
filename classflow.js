@@ -307,6 +307,7 @@
   }
   function csvCell(v){
     var s = String(v == null ? "" : v);
+    if(/^[=+\-@]/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
   function downloadFile(name, text, type){
@@ -1193,9 +1194,14 @@
           '<button type="button" class="cf-btn ghost" data-cf-modal="liveBack">返回教师端</button>');
         return;
       }
-      var rateLine = s.correctRate == null
-        ? '<p class="cf-sub">正确答案未知：仅在本机发布过该题时可计算正确率。</p>'
-        : '<p class="cf-sub">正确率：<b class="cf-answer-correct">' + s.correctRate + "%</b>（正确选项 " + "ABCD"[s.answerIndex] + "）</p>";
+      var rateLine;
+      if(!s.valid){
+        rateLine = '<p class="cf-sub">暂无可计分的有效作答（所有作答均为无效选项）。</p>';
+      } else if(s.correctRate == null){
+        rateLine = '<p class="cf-sub">正确答案未知：仅在本机发布过该题时可计算正确率。</p>';
+      } else {
+        rateLine = '<p class="cf-sub">正确率：<b class="cf-answer-correct">' + s.correctRate + "%</b>（正确选项 " + "ABCD"[s.answerIndex] + "）</p>";
+      }
       var optHtml = opts.map(function(o, i){
         return '<div class="cf-answer-opt' + (s.answerIndex === i ? " correct" : "") + '">' +
           '<span class="cf-opt-label">' + "ABCD"[i] + "</span>" +
@@ -1364,6 +1370,7 @@
     guessMapping: guessMapping,
     validateRoster: validateRoster,
     computeAnswerStats: computeAnswerStats,
+    csvCell: csvCell,
     rosterJson: rosterJson,
     getRoster: function(){ return state.roster; }
   };
