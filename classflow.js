@@ -796,7 +796,7 @@
       }
       else if(a === "liveSend") sendLive();
       else if(a === "archiveCollect"){ openArchive(); }
-      else if(a === "archiveCancel"){ state.archiveSeq = (state.archiveSeq || 0) + 1; closeModal(); }
+      else if(a === "archiveCancel"){ closeModal(); }
       else if(a === "archiveUpload"){ performArchiveUpload(); }
       else if(a === "liveRetry"){ hideSyncBanner(); startLiveSync(); toast("正在重试同步…"); }
       else if(a === "liveBack") openTeacherPanel(liveIdentity());
