@@ -244,6 +244,47 @@ function loadClassFlowCloud() {
     eq([s.valid, s.invalid, s.uniqueNames, s.duplicates], [2, 1, 1, 1]);
   });
 
+  await test("归档：路径、脱敏与字段", async () => {
+    const v = CF.buildArchive({
+      room: "T1", date: "2026-12-11",
+      roster: [{ 学号: "2503408001", 姓名: "张三", 状态: "请假", 备注: "感冒" }],
+      danmaku: [{ id: 1, nickname: "小明", content: "你好", visible: true, created_at: "t1" }],
+      questions: [{ id: 5, stem: "Q?", options: '["A","B"]', published: true, created_at: "t2" }],
+      answers: [{ question_id: 5, display_name: "小明", choice: 0, created_at: "t3" }],
+      answerKeys: { "5": 0 }
+    }, (n) => (n === "小明" ? "aaa111" : "bbb222"));
+    eq(v.base, "classroom-data/T1/2026-12-11/");
+    eq(v.files.map((f) => f.path), [
+      "classroom-data/T1/2026-12-11/attendance.json",
+      "classroom-data/T1/2026-12-11/danmaku.json",
+      "classroom-data/T1/2026-12-11/questions.json",
+      "classroom-data/T1/2026-12-11/answers.csv",
+      "classroom-data/T1/2026-12-11/summary.json"
+    ]);
+    const att = JSON.parse(v.files[0].text);
+    eq(att.记录[0].学号, "2503****01");
+    const joined = v.files.map((f) => f.text).join("\n");
+    if (joined.indexOf("2503408001") >= 0) throw new Error("归档中出现完整学号");
+    if (joined.indexOf("小明") >= 0) throw new Error("归档中出现原始昵称");
+    eq(v.files[3].text.charCodeAt(0), 0xFEFF);
+    const sum = JSON.parse(v.files[4].text);
+    eq(sum.题目[0].正确率, 100);
+    eq(sum.作答数, 1);
+  });
+
+  await test("归档：空数据可生成", async () => {
+    const v = CF.buildArchive({ room: "T1", date: "2026-12-11" }, () => "h");
+    eq(v.files.length, 5);
+    eq(JSON.parse(v.files[0].text).记录.length, 0);
+  });
+
+  await test("脱敏：学号保留前 4 后 2", async () => {
+    eq(CF.maskId("2503408001"), "2503****01");
+    eq(CF.maskId("12345678"), "1234**78");
+    eq(CF.maskId(""), "");
+    eq(CF.maskId("123"), "***");
+  });
+
   await test("轮询：失败触发 onError 且 stop 后停止", async () => {
     const CFC = loadClassFlowCloud();
     let fails = 0, runs = 0;

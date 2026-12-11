@@ -36,7 +36,8 @@
     rosterView: {filter:"全部", keyword:""},
     xlsxPromise: null,
     githubToken: "",
-    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, dmList:[], fail:{dm:0, q:0}, degraded:false, startToken:0}
+    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, dmList:[], fail:{dm:0, q:0}, degraded:false, startToken:0},
+    archive: null
   };
 
   function cloud(){ return window.ClassFlowCloud || null; }
@@ -325,6 +326,103 @@
     } catch(e){ return false; }
   }
 
+  /* ---------------- 课堂数据入仓 ---------------- */
+  function pad2(n){ return n < 10 ? "0" + n : String(n); }
+  function todayStr(){
+    var d = new Date();
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+  function maskId(v){
+    var s = trim(v);
+    if(!s) return "";
+    if(s.length <= 6) return "***";
+    var star = "";
+    for(var i = 0; i < s.length - 6; i++) star += "*";
+    return s.slice(0, 4) + star + s.slice(-2);
+  }
+  function fallbackHash(s){
+    var h = 2166136261;
+    for(var i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return ("0000000" + h.toString(16)).slice(-8) + "00000000";
+  }
+  function hashText(text){
+    var s = String(text == null ? "" : text);
+    if(window.crypto && window.crypto.subtle && typeof TextEncoder === "function"){
+      try {
+        return window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)).then(function(buf){
+          var bytes = new Uint8Array(buf), hex = "";
+          for(var i = 0; i < 8; i++) hex += ("0" + bytes[i].toString(16)).slice(-2);
+          return hex;
+        }).catch(function(){ return fallbackHash(s); });
+      } catch(e){ return Promise.resolve(fallbackHash(s)); }
+    }
+    return Promise.resolve(fallbackHash(s));
+  }
+  function buildArchive(data, nameHash){
+    data = data || {};
+    nameHash = nameHash || function(n){ return fallbackHash(String(n == null ? "" : n)); };
+    var room = trim(data.room) || "ISAD";
+    var date = data.date || todayStr();
+    var safeRoom = room.replace(/[^\w一-龥-]+/g, "_") || "ISAD";
+    var base = "classroom-data/" + safeRoom + "/" + date + "/";
+    var roster = data.roster || [], dm = data.danmaku || [], qs = data.questions || [], ans = data.answers || [];
+    function keyOf(qid){
+      if(data.answerKeys && data.answerKeys[String(qid)] !== undefined) return parseInt(data.answerKeys[String(qid)], 10);
+      return answerKeyOf(room, qid);
+    }
+    var attendance = {
+      课堂号: room,
+      日期: date,
+      记录: roster.map(function(s, i){
+        return {
+          序号: i + 1,
+          学号: maskId(s.学号),
+          姓名: String(s.姓名 || ""),
+          状态: STATUS.indexOf(s.状态) > -1 ? s.状态 : "正常",
+          备注: String(s.备注 || "")
+        };
+      })
+    };
+    var danmakuFile = dm.map(function(r){
+      return { id: r.id, 昵称哈希: nameHash(r.nickname), 内容: String(r.content || ""), 可见: r.visible !== false, 时间: r.created_at || "" };
+    });
+    var questionFile = qs.map(function(q){
+      var k = keyOf(q.id);
+      return { id: q.id, 题干: String(q.stem || ""), 选项: parseOptions(q.options), 正确答案: k >= 0 ? k : null, 已发布: q.published !== false, 时间: q.created_at || "" };
+    });
+    var byQ = {};
+    ans.forEach(function(a){ var q = parseInt(a.question_id, 10); (byQ[q] = byQ[q] || []).push(a); });
+    var lines = ["题目ID,选项,答者哈希,是否正确,时间"];
+    ans.forEach(function(a){
+      var k = keyOf(a.question_id);
+      var choice = parseInt(a.choice, 10);
+      lines.push([
+        a.question_id, choice, nameHash(a.display_name),
+        k < 0 ? "" : (choice === k ? "是" : "否"),
+        a.created_at || ""
+      ].map(csvCell).join(","));
+    });
+    var summary = {
+      课堂号: room, 日期: date,
+      人数: roster.length, 弹幕数: dm.length, 题目数: qs.length, 作答数: ans.length,
+      题目: qs.map(function(q){
+        var rows = byQ[q.id] || [];
+        var s = computeAnswerStats(rows, parseOptions(q.options).length || 4, keyOf(q.id));
+        return { 题目ID: q.id, 总作答: s.total, 有效: s.valid, 无效: s.invalid, 正确率: s.correctRate };
+      })
+    };
+    return {
+      base: base,
+      files: [
+        { path: base + "attendance.json", text: JSON.stringify(attendance, null, 2) },
+        { path: base + "danmaku.json", text: JSON.stringify(danmakuFile, null, 2) },
+        { path: base + "questions.json", text: JSON.stringify(questionFile, null, 2) },
+        { path: base + "answers.csv", text: "﻿" + lines.join("\r\n") },
+        { path: base + "summary.json", text: JSON.stringify(summary, null, 2) }
+      ]
+    };
+  }
+
   /* ---------------- 存取与 JSON ---------------- */
   function loadLocal(){
     try {
@@ -516,9 +614,11 @@
       "Content-Type": "application/json"
     };
   }
-  function ghPath(){ return encodeURIComponent(REPO_FILE); }
-  function getOnlineSha(token){
-    return fetch(GH_API + "/contents/" + ghPath() + "?ref=" + GH_BRANCH, {headers:ghHeaders(token)})
+  function ghPath(p){
+    return (p || REPO_FILE).split("/").map(encodeURIComponent).join("/");
+  }
+  function getOnlineSha(token, p){
+    return fetch(GH_API + "/contents/" + ghPath(p) + "?ref=" + GH_BRANCH, {headers:ghHeaders(token)})
       .then(function(r){
         if(r.status === 200) return r.json().then(function(j){ return j.sha || null; });
         if(r.status === 404) return null;
@@ -527,10 +627,10 @@
         throw new Error("HTTP " + r.status);
       });
   }
-  function putOnline(token, text, sha){
-    var payload = {message:"ClassFlow: 更新选课名单", content:toBase64(text), branch:GH_BRANCH};
+  function putOnline(token, text, sha, p, message){
+    var payload = {message: message || "ClassFlow: 更新选课名单", content:toBase64(text), branch:GH_BRANCH};
     if(sha) payload.sha = sha;
-    return fetch(GH_API + "/contents/" + ghPath(), {
+    return fetch(GH_API + "/contents/" + ghPath(p), {
       method:"PUT", headers:ghHeaders(token), body:JSON.stringify(payload)
     }).then(function(r){
       return r.json().then(function(j){
@@ -694,6 +794,8 @@
         }).catch(function(err){ toast(err.message, "warn"); });
       }
       else if(a === "liveSend") sendLive();
+      else if(a === "archiveCollect"){ openArchive(); }
+      else if(a === "archiveUpload"){ performArchiveUpload(); }
       else if(a === "liveRetry"){ hideSyncBanner(); startLiveSync(); toast("正在重试同步…"); }
       else if(a === "liveBack") openTeacherPanel(liveIdentity());
       else if(a === "save") openUploadModal();
@@ -1232,6 +1334,7 @@
       '<label class="cf-field"><span>选项（每行一个，A/B/C/D）</span><textarea id="cfQOpts" rows="4" placeholder="需求规格说明书&#10;项目计划&#10;测试报告&#10;用户手册"></textarea></label>' +
       '<label class="cf-field"><span>正确答案</span><select id="cfQAnswer"><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option></select></label>' +
       '<button type="button" class="cf-btn" data-cf-modal="livePublish">发布题目</button>' +
+      '<button type="button" class="cf-btn ghost" data-cf-modal="archiveCollect">归档本堂课</button>' +
       '<h4 class="cf-h4">弹幕管理</h4><div id="cfLiveDmList" class="cf-live-list"><div class="cf-empty">加载中…</div></div>' +
       '<h4 class="cf-h4">已发布题目</h4><div id="cfLiveQuestionList" class="cf-live-list"><div class="cf-empty">加载中…</div></div>';
     var foot = '<button type="button" class="cf-btn ghost" data-cf-modal="close">关闭</button>';
@@ -1370,6 +1473,115 @@
     };
   }
 
+  /* ---------------- 归档流程 ---------------- */
+  function collectDanmakuAll(){
+    var all = [], cursor = 0, guard = 0;
+    function step(){
+      return cloud().fetchDanmaku(cursor, 100).then(function(rows){
+        if(!rows || !rows.length) return all;
+        all = all.concat(rows);
+        cursor = rows[rows.length - 1].id;
+        if(rows.length < 100 || ++guard >= 10) return all;
+        return step();
+      });
+    }
+    return step();
+  }
+  function collectQuestionsAll(){
+    var all = [], cursor = 0, guard = 0;
+    function step(){
+      return cloud().fetchQuestions(cursor).then(function(rows){
+        if(!rows || !rows.length) return all;
+        all = all.concat(rows);
+        cursor = rows[rows.length - 1].id;
+        if(rows.length < 100 || ++guard >= 10) return all;
+        return step();
+      });
+    }
+    return step();
+  }
+  function collectAnswersAll(qs){
+    return Promise.all(qs.map(function(q){
+      return cloud().fetchAnswers(q.id).catch(function(){ return []; });
+    })).then(function(arr){
+      var out = [];
+      arr.forEach(function(rows){ out = out.concat(rows || []); });
+      return out;
+    });
+  }
+  function openArchive(){
+    var id = liveIdentity();
+    if(!id){ toast("请先进入课堂", "warn"); return; }
+    openModal("课堂数据归档", '<p class="cf-sub">正在汇总本堂课数据…</p>', '<button type="button" class="cf-btn ghost" data-cf-modal="close">取消</button>');
+    var room = id.room;
+    Promise.all([collectDanmakuAll(), collectQuestionsAll()]).then(function(res){
+      var dm = res[0], qs = res[1];
+      return collectAnswersAll(qs).then(function(ans){
+        var names = {};
+        dm.forEach(function(r){ if(r.nickname) names[r.nickname] = true; });
+        ans.forEach(function(a){ if(a.display_name) names[a.display_name] = true; });
+        return Promise.all(Object.keys(names).map(function(n){
+          return hashText(n).then(function(h){ return [n, h]; });
+        })).then(function(pairs){
+          var map = {};
+          pairs.forEach(function(p){ map[p[0]] = p[1]; });
+          var archive = buildArchive({
+            room: room, date: todayStr(),
+            roster: state.roster.学生, danmaku: dm, questions: qs, answers: ans
+          }, function(n){ return map[n] || fallbackHash(String(n == null ? "" : n)); });
+          state.archive = archive;
+          renderArchivePreview(archive, dm.length, qs.length, ans.length);
+        });
+      });
+    }).catch(function(err){ toast("归档数据获取失败：" + err.message, "warn"); });
+  }
+  function renderArchivePreview(archive, dmCount, qsCount, ansCount){
+    var token = getToken();
+    var list = archive.files.map(function(f){
+      return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(f.path) + "</span>" +
+        '<span class="cf-dm-text">' + f.text.length + " 字节</span></div>";
+    }).join("");
+    var body =
+      '<p class="cf-sub">写入仓库 <code>main</code>：<code>' + esc(archive.base) + "</code>（弹幕 " + dmCount +
+        "、题目 " + qsCount + "、作答 " + ansCount + "）。学号已掩码、昵称已哈希。</p>" +
+      '<label class="cf-field"><span>GitHub Personal Access Token</span>' +
+        '<input type="password" id="cfArchiveToken" autocomplete="off" spellcheck="false" value="' + esc(token) + '" placeholder="ghp_… 或 github_pat_…"></label>' +
+      '<div class="cf-live-list">' + list + "</div>" +
+      '<p class="cf-sub" id="cfArchiveStatus">同一课堂同一天再次归档会覆盖同名文件。</p>';
+    openModal("归档预览", body,
+      '<button type="button" class="cf-btn ghost" data-cf-modal="close">取消</button>' +
+      '<button type="button" class="cf-btn" data-cf-modal="archiveUpload">上传归档</button>');
+  }
+  function performArchiveUpload(){
+    var archive = state.archive;
+    var input = byId("cfArchiveToken");
+    var token = input ? input.value.trim() : "";
+    if(!archive || !token){ toast("请输入 GitHub 令牌", "warn"); return; }
+    var status = byId("cfArchiveStatus");
+    var files = archive.files.slice();
+    var total = files.length;
+    var done = 0;
+    function next(){
+      if(!files.length){
+        toast("归档完成：" + done + " 个文件");
+        if(status) status.textContent = "✓ 已上传 " + done + " 个文件";
+        return;
+      }
+      var f = files.shift();
+      getOnlineSha(token, f.path).then(function(sha){
+        return putOnline(token, f.text, sha, f.path, "ClassFlow 归档: " + archive.base);
+      }).then(function(){
+        done++;
+        if(status) status.textContent = "已上传 " + done + "/" + total + "：" + f.path;
+        next();
+      }).catch(function(err){
+        if(status) status.textContent = "上传失败：" + err.message;
+        toast("归档上传失败：" + err.message, "warn");
+      });
+    }
+    next();
+  }
+
   /* ---------------- 弹幕 ---------------- */
   function shoot(text){
     var layer = byId("cfDanmaku");
@@ -1469,6 +1681,8 @@
     computeAnswerStats: computeAnswerStats,
     csvCell: csvCell,
     seedCursor: seedCursor,
+    buildArchive: buildArchive,
+    maskId: maskId,
     startLiveSync: startLiveSync,
     getLiveState: function(){ return state.live; },
     rosterJson: rosterJson,

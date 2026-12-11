@@ -46,3 +46,17 @@
   - 启动令牌 + 先停后启：快速多次重试/可见性事件不会叠加定时器
 - 证据：`证据/A2-同步降级.png`
 - 验证：`npm test` 27/27（新增 poll 失败回调、种子游标/失败、降级-重启用例）；本地 mock 实测：失败→降级条→调用计数不再增长→重试恢复；测试中把轮询间隔调为 200ms，3 次快速可见性事件后频率不变（默认 2 秒间隔、双通道约 1 次/秒）
+
+## 课堂数据入仓（方向 1，加分项，已完成）
+
+- 实现：`classflow.js` 的 `buildArchive()` 纯函数 + 教师端「归档本堂课」+ GitHub Contents API 按路径上传；`getOnlineSha/putOnline` 泛化为任意文件路径
+- 归档内容（路径 `classroom-data/<课堂号>/<YYYY-MM-DD>/`）：
+  - `attendance.json`：序号、**学号掩码**（前 4 后 2）、姓名、状态、备注
+  - `danmaku.json`：id、**昵称 SHA-256 前 16 位**、内容、可见、时间
+  - `questions.json`：id、题干、选项、正确答案、状态、时间（教师归档，含答案）
+  - `answers.csv`：题目ID、选项、答者哈希、是否正确、时间（UTF-8 BOM）
+  - `summary.json`：人数/弹幕/题目/作答计数与每题正确率
+- 上传：教师输入/沿用 PAT，逐文件 `getOnlineSha → putOnline`；同课堂同日再次归档覆盖同名文件；commit message 含归档目录
+- 隐私：学号掩码、昵称哈希；姓名与考勤备注按教师填写保留（考勤记录用途），如需更强匿名可只保留序号
+- 证据：`证据/A5-归档上传.png`（5 个文件上传成功）
+- 验证：`npm test` 30/30（路径/脱敏/字段/空数据/掩码用例）；本地 mock 实测：预览 → 上传 5 文件，attendance 无完整学号、danmaku 无原始昵称、answers 带 BOM；上传走本地 fetch 桩，未写真实仓库
