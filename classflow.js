@@ -1191,7 +1191,7 @@
     rows.forEach(function(r){
       if(r.id <= state.live.lastDm) return;
       state.live.lastDm = Math.max(state.live.lastDm, r.id);
-      if(r.visible !== false && (id.role === "teacher" || r.nickname !== id.nickname)) shoot(r.content);
+      if(r.visible !== false && r.nickname !== id.nickname) shoot(r.content);
     });
     if(id.role === "teacher") refreshTeacherList();
   }
@@ -1447,7 +1447,7 @@
     var f = byId("cfLiveDmText");
     if(!f || !f.value.trim()){ toast("请输入弹幕内容", "warn"); return; }
     var text = f.value.trim();
-    cloud().sendDanmaku(text).then(function(){ f.value = ""; shoot(text); f.focus(); }).catch(function(err){ toast(err.message, "warn"); });
+    cloud().sendDanmaku(text).then(function(){ f.value = ""; shoot(text, "own"); f.focus(); }).catch(function(err){ toast(err.message, "warn"); });
   }
   function showIncomingQuestion(q){
     var box = byId("cfLiveQuestion");
@@ -1610,7 +1610,7 @@
     var p = {size:"md", color:"#ffffff"};
     try {
       var raw = JSON.parse(localStorage.getItem(DMPREFS_KEY) || "null");
-      if(raw && DM_SIZES[raw.size]) p.size = raw.size;
+      if(raw && Object.prototype.hasOwnProperty.call(DM_SIZES, raw.size)) p.size = raw.size;
       if(raw && DM_COLORS.indexOf(raw.color) > -1) p.color = raw.color;
     } catch(e){}
     state.danmakuPrefs = p;
