@@ -1449,6 +1449,7 @@
     var text = f.value.trim();
     cloud().sendDanmaku(text).then(function(rows){
     var row = rows && rows[0];
+    // shortcut: 假设云端返回行 id（SDK 返回 representation）；无 id 时轮询可能重复回显一次
     if(row && row.id != null) state.live.ownDmIds[row.id] = true;
     f.value = "";
     shoot(text, "own");
