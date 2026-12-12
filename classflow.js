@@ -808,16 +808,6 @@
       else if(a === "import") openImport();
       else if(a === "reload") loadFromRepo(false).catch(function(){});
       else if(a === "rebind") saveToRepo(true);  /* 本地目录备用路径 */
-      else if(a === "send"){
-        var input = byId("cfDanmakuText");
-        if(input && input.value.trim()){ shoot(input.value.trim()); input.value = ""; input.focus(); }
-        else toast("请输入弹幕内容", "warn");
-      }
-      else if(a === "stop"){
-        var dockBtn = document.querySelector('#cfDock [data-cf="danmaku"]');
-        closeModal();
-        toggleDanmaku(dockBtn);
-      }
       else if(a === "clear"){
         if(confirm("确定清空本机名单吗？仓库中的 JSON 文件不会被删除。")){
           state.roster.学生 = [];
@@ -1619,8 +1609,7 @@
     layer.appendChild(item);
     item.addEventListener("animationend", function(){ item.remove(); });
   }
-  function toggleDanmaku(btn){
-    state.danmakuOn = !state.danmakuOn;
+  function ensureDanmakuLayer(){
     var layer = byId("cfDanmaku");
     if(!layer){
       layer = document.createElement("div");
@@ -1630,41 +1619,85 @@
       layer.setAttribute("aria-hidden", "true");
       document.body.appendChild(layer);
     }
+    return layer;
+  }
+  function danmakuDockBtn(){
+    return document.querySelector('#cfDock [data-cf="danmaku"]');
+  }
+  function closeDanmakuPanel(){
+    var p = byId("cfDanmakuPanel");
+    if(p) p.hidden = true;
+  }
+  function sendLocalDanmaku(){
+    var f = byId("cfDanmakuText");
+    var text = f ? f.value.trim() : "";
+    if(!text){ toast("请输入弹幕内容", "warn"); return; }
+    shoot(text);
+    f.value = "";
+    f.focus();
+  }
+  function openDanmakuPanel(){
+    var p = byId("cfDanmakuPanel");
+    if(!p){
+      p = document.createElement("div");
+      p.id = "cfDanmakuPanel";
+      p.className = "cf-danmaku-panel";
+      p.setAttribute("role", "region");
+      p.setAttribute("aria-label", "发送本地弹幕");
+      p.innerHTML =
+        '<div class="cf-dmp-head"><b>发送弹幕</b>' +
+          '<button type="button" class="cf-dmp-close" data-dmp="hide" aria-label="收起弹幕输入">×</button></div>' +
+        '<div class="cf-dmp-row"><input id="cfDanmakuText" type="text" maxlength="60" placeholder="说点什么…" aria-label="弹幕内容">' +
+          '<button type="button" class="cf-btn cf-dmp-send" data-dmp="send">发送</button></div>' +
+        '<div class="cf-dmp-foot"><span>仅本机显示，不上传</span>' +
+          '<button type="button" class="cf-dmp-stop" data-dmp="stop">关闭弹幕</button></div>';
+      document.body.appendChild(p);
+      p.addEventListener("click", function(e){
+        var b = e.target.closest ? e.target.closest("[data-dmp]") : null;
+        if(!b) return;
+        var act = b.getAttribute("data-dmp");
+        if(act === "hide") closeDanmakuPanel();
+        else if(act === "stop") setDanmaku(false);
+        else if(act === "send") sendLocalDanmaku();
+      });
+      var input = p.querySelector("#cfDanmakuText");
+      input.addEventListener("keydown", function(e){
+        if(e.key === "Enter"){ e.preventDefault(); sendLocalDanmaku(); }
+        else if(e.key === "Escape"){ closeDanmakuPanel(); }
+      });
+    }
+    p.hidden = false;
+    var f = p.querySelector("#cfDanmakuText");
+    if(f) f.focus();
+  }
+  function setDanmaku(on){
+    state.danmakuOn = !!on;
+    var layer = ensureDanmakuLayer();
     layer.hidden = !state.danmakuOn;
+    var btn = danmakuDockBtn();
     if(btn){
       btn.classList.toggle("on", state.danmakuOn);
       btn.setAttribute("aria-pressed", String(state.danmakuOn));
     }
     if(state.danmakuOn){
-      shoot("ClassFlow 弹幕已开启");
-      state.danmakuTimer = setInterval(function(){
-        shoot(SEEDS[Math.floor(Math.random() * SEEDS.length)]);
-      }, 2800);
-      openDanmakuInput();
-    }else{
+      if(!state.danmakuTimer){
+        shoot("ClassFlow 弹幕已开启");
+        state.danmakuTimer = setInterval(function(){
+          shoot(SEEDS[Math.floor(Math.random() * SEEDS.length)]);
+        }, 2800);
+      }
+      openDanmakuPanel();
+    } else {
       clearInterval(state.danmakuTimer);
       state.danmakuTimer = null;
       layer.innerHTML = "";
+      closeDanmakuPanel();
       toast("弹幕已关闭");
     }
   }
-  function openDanmakuInput(){
-    var body =
-      '<p class="cf-sub">弹幕仅在本机显示，不上传、不共享。输入内容后点击发送。</p>' +
-      '<label class="cf-field"><span>弹幕内容</span><input id="cfDanmakuText" type="text" maxlength="60" placeholder="例如：这道题我选 B，对吗？"></label>';
-    var foot =
-      '<button type="button" class="cf-btn" data-cf-modal="send">发送弹幕</button>' +
-      '<button type="button" class="cf-btn ghost" data-cf-modal="stop">关闭弹幕</button>' +
-      '<button type="button" class="cf-btn ghost" data-cf-modal="close">关闭面板</button>';
-    openModal("课堂弹幕", body, foot);
-    var f = byId("cfDanmakuText");
-    f.addEventListener("keydown", function(e){
-      if(e.key === "Enter"){
-        e.preventDefault();
-        if(f.value.trim()){ shoot(f.value.trim()); f.value = ""; f.focus(); }
-        else toast("请输入弹幕内容", "warn");
-      }
-    });
+  function toggleDanmaku(){
+    if(state.danmakuOn){ openDanmakuPanel(); return; }
+    setDanmaku(true);
   }
 
   /* ---------------- 练习入口 ---------------- */
