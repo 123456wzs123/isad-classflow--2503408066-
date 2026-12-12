@@ -40,7 +40,7 @@
     rosterView: {filter:"全部", keyword:""},
     xlsxPromise: null,
     githubToken: "",
-    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, dmList:[], fail:{dm:0, q:0}, degraded:false, startToken:0},
+    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, dmList:[], ownDmIds:{}, fail:{dm:0, q:0}, degraded:false, startToken:0},
     archive: null,
     archiveSeq: 0,
     danmakuPrefs: null,
@@ -1191,7 +1191,7 @@
     rows.forEach(function(r){
       if(r.id <= state.live.lastDm) return;
       state.live.lastDm = Math.max(state.live.lastDm, r.id);
-      if(r.visible !== false && r.nickname !== id.nickname) shoot(r.content);
+      if(r.visible !== false && !state.live.ownDmIds[r.id]) shoot(r.content);
     });
     if(id.role === "teacher") refreshTeacherList();
   }
@@ -1447,7 +1447,13 @@
     var f = byId("cfLiveDmText");
     if(!f || !f.value.trim()){ toast("请输入弹幕内容", "warn"); return; }
     var text = f.value.trim();
-    cloud().sendDanmaku(text).then(function(){ f.value = ""; shoot(text, "own"); f.focus(); }).catch(function(err){ toast(err.message, "warn"); });
+    cloud().sendDanmaku(text).then(function(rows){
+    var row = rows && rows[0];
+    if(row && row.id != null) state.live.ownDmIds[row.id] = true;
+    f.value = "";
+    shoot(text, "own");
+    f.focus();
+  }).catch(function(err){ toast(err.message, "warn"); });
   }
   function showIncomingQuestion(q){
     var box = byId("cfLiveQuestion");
