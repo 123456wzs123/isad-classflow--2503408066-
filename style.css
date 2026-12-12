@@ -541,4 +541,4 @@ body.cf-lock{overflow:hidden}
 .cf-q-opt{display:block;width:100%;text-align:left;margin:5px 0;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
 .cf-q-opt:hover{border-color:var(--teal);background:#f2faf8}
 .cf-q-opt.picked{border-color:var(--teal);background:#e7f4f0;font-weight:700}
-@media print{.cf-dock,.cf-modal,.cf-danmaku,.cf-toast{display:none !important}}
+@media print{.cf-dock,.cf-modal,.cf-danmaku,.cf-danmaku-panel,.cf-toast{display:none !important}}
