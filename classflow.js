@@ -25,6 +25,10 @@
     "第 1—9 章实验共用同一项目主线",
     "记得保存学习进度与练习证据"
   ];
+  var DMPREFS_KEY = "isad_classflow_danmaku_prefs_v1";
+  var DM_SIZES = {sm:"15px", md:"19px", lg:"25px"};
+  var DM_COLORS = ["#ffffff", "#ffe066", "#7ef0ff", "#ff9ec7", "#b6f2a8"];
+  var DM_LANES = [8, 20, 32, 44, 56, 68, 80];
 
   var state = {
     roster: {课程:"信息系统分析与设计", 更新时间:"", 学生:[]},
@@ -38,7 +42,10 @@
     githubToken: "",
     live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, dmList:[], fail:{dm:0, q:0}, degraded:false, startToken:0},
     archive: null,
-    archiveSeq: 0
+    archiveSeq: 0,
+    danmakuPrefs: null,
+    danmakuLane: 0,
+    danmakuOwnLane: 0
   };
 
   function cloud(){ return window.ClassFlowCloud || null; }
@@ -1598,14 +1605,56 @@
   }
 
   /* ---------------- 弹幕 ---------------- */
-  function shoot(text){
+  function danmakuPrefs(){
+    if(state.danmakuPrefs) return state.danmakuPrefs;
+    var p = {size:"md", color:"#ffffff"};
+    try {
+      var raw = JSON.parse(localStorage.getItem(DMPREFS_KEY) || "null");
+      if(raw && DM_SIZES[raw.size]) p.size = raw.size;
+      if(raw && DM_COLORS.indexOf(raw.color) > -1) p.color = raw.color;
+    } catch(e){}
+    state.danmakuPrefs = p;
+    return p;
+  }
+  function applyDanmakuPrefs(){
+    var p = danmakuPrefs(), layer = byId("cfDanmaku");
+    if(!layer) return;
+    Array.prototype.forEach.call(layer.querySelectorAll(".cf-danmaku-item"), function(el){
+      el.style.fontSize = DM_SIZES[p.size];
+      if(!el.classList.contains("cf-dm-own")) el.style.color = p.color;
+    });
+  }
+  function saveDanmakuPrefs(p){
+    state.danmakuPrefs = p;
+    try { localStorage.setItem(DMPREFS_KEY, JSON.stringify(p)); } catch(e){}
+    applyDanmakuPrefs();
+  }
+  function shoot(text, kind){
     var layer = byId("cfDanmaku");
     if(!layer || layer.hidden || !text) return;
+    var p = danmakuPrefs(), lane;
+    if(kind === "own"){
+      lane = (state.danmakuOwnLane || 0) % 2;
+      state.danmakuOwnLane = lane + 1;
+    } else {
+      var l = (state.danmakuLane || 0) % (DM_LANES.length - 2);
+      state.danmakuLane = l + 1;
+      lane = 2 + l;
+    }
     var item = document.createElement("span");
-    item.className = "cf-danmaku-item";
-    item.textContent = text;
-    item.style.top = (6 + Math.random() * 76) + "%";
-    item.style.animationDuration = (10 + Math.random() * 5) + "s";
+    item.className = "cf-danmaku-item" + (kind === "own" ? " cf-dm-own" : "");
+    item.style.top = DM_LANES[lane] + "%";
+    item.style.fontSize = DM_SIZES[p.size];
+    item.style.animationDuration = "12s";
+    if(kind === "own"){
+      var badge = document.createElement("i");
+      badge.className = "cf-dm-me";
+      badge.textContent = "我";
+      item.appendChild(badge);
+    } else {
+      item.style.color = p.color;
+    }
+    item.appendChild(document.createTextNode(text));
     layer.appendChild(item);
     item.addEventListener("animationend", function(){ item.remove(); });
   }
@@ -1632,9 +1681,17 @@
     var f = byId("cfDanmakuText");
     var text = f ? f.value.trim() : "";
     if(!text){ toast("请输入弹幕内容", "warn"); return; }
-    shoot(text);
+    shoot(text, "own");
     f.value = "";
     f.focus();
+  }
+  function syncDanmakuColorButtons(){
+    var box = byId("cfDmpColors");
+    if(!box) return;
+    var color = danmakuPrefs().color;
+    Array.prototype.forEach.call(box.querySelectorAll("[data-color]"), function(b){
+      b.classList.toggle("on", b.getAttribute("data-color") === color);
+    });
   }
   function openDanmakuPanel(){
     var p = byId("cfDanmakuPanel");
@@ -1649,7 +1706,13 @@
           '<button type="button" class="cf-dmp-close" data-dmp="hide" aria-label="收起弹幕输入">×</button></div>' +
         '<div class="cf-dmp-row"><input id="cfDanmakuText" type="text" maxlength="60" placeholder="说点什么…" aria-label="弹幕内容">' +
           '<button type="button" class="cf-btn cf-dmp-send" data-dmp="send">发送</button></div>' +
-        '<div class="cf-dmp-foot"><span>仅本机显示，不上传</span>' +
+        '<div class="cf-dmp-opts">' +
+          '<label class="cf-dmp-size">字号 <select id="cfDmpSize" aria-label="弹幕字号">' +
+            '<option value="sm">小</option><option value="md">中</option><option value="lg">大</option></select></label>' +
+          '<div class="cf-dmp-colors" id="cfDmpColors" aria-label="弹幕颜色">' +
+            DM_COLORS.map(function(c){ return '<button type="button" class="cf-dmp-color" data-color="' + c + '" style="background:' + c + '" aria-label="颜色 ' + c + '"></button>'; }).join("") +
+          "</div></div>" +
+        '<div class="cf-dmp-foot"><span>仅本机显示；我的弹幕带「我」标识</span>' +
           '<button type="button" class="cf-dmp-stop" data-dmp="stop">关闭弹幕</button></div>';
       document.body.appendChild(p);
       p.addEventListener("click", function(e){
@@ -1665,8 +1728,24 @@
         if(e.key === "Enter"){ e.preventDefault(); sendLocalDanmaku(); }
         else if(e.key === "Escape"){ closeDanmakuPanel(); }
       });
+      p.querySelector("#cfDmpSize").addEventListener("change", function(){
+        var q = danmakuPrefs();
+        q.size = this.value;
+        saveDanmakuPrefs(q);
+      });
+      p.querySelector("#cfDmpColors").addEventListener("click", function(e){
+        var b = e.target.closest ? e.target.closest("[data-color]") : null;
+        if(!b) return;
+        var q = danmakuPrefs();
+        q.color = b.getAttribute("data-color");
+        saveDanmakuPrefs(q);
+        syncDanmakuColorButtons();
+      });
     }
     p.hidden = false;
+    var sel = p.querySelector("#cfDmpSize");
+    if(sel) sel.value = danmakuPrefs().size;
+    syncDanmakuColorButtons();
     var f = p.querySelector("#cfDanmakuText");
     if(f) f.focus();
   }

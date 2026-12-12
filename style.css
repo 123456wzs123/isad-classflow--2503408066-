@@ -503,8 +503,16 @@ body.cf-lock{overflow:hidden}
 .cf-dmp-send{padding:6px 12px;white-space:nowrap}
 .cf-dmp-foot{display:flex;justify-content:space-between;align-items:center;margin-top:6px;color:var(--mute);font-size:12px}
 .cf-dmp-stop{border:0;background:transparent;color:#8a3b31;cursor:pointer;font:inherit;font-size:12px}
+.cf-dmp-opts{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;color:var(--mute);font-size:12px}
+.cf-dmp-size{display:flex;align-items:center;gap:4px}
+.cf-dmp-size select{border:1px solid var(--line);border-radius:6px;padding:2px 4px;font:inherit;font-size:12px;background:#fff;color:var(--ink)}
+.cf-dmp-colors{display:flex;gap:5px}
+.cf-dmp-color{width:16px;height:16px;border-radius:50%;border:1px solid rgba(0,0,0,.2);cursor:pointer;padding:0}
+.cf-dmp-color.on{outline:2px solid var(--teal);outline-offset:1px}
 @media(max-width:480px){.cf-danmaku-panel{right:10px;bottom:74px}}
 .cf-danmaku-item{position:absolute;left:100%;white-space:nowrap;font-size:15px;font-weight:700;color:#fff;text-shadow:0 2px 7px rgba(0,0,0,.5);animation:cfDanmakuMove linear forwards}
+.cf-dm-own{background:rgba(255,215,106,.95);color:#123 !important;border-radius:999px;padding:2px 10px;text-shadow:none;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+.cf-dm-me{display:inline-block;font-style:normal;font-size:.7em;line-height:1.2;background:#123;color:#ffd76a;border-radius:999px;padding:1px 5px;margin-right:5px;vertical-align:middle}
 @keyframes cfDanmakuMove{from{transform:translateX(0)}to{transform:translateX(calc(-100vw - 100%))}}
 .cf-practice-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .cf-practice-card{display:block;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:linear-gradient(180deg,#fff,#f7fbfc);color:var(--dark);font-size:13px;line-height:1.5;transition:transform .15s,border-color .15s}
