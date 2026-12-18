@@ -19,22 +19,27 @@
     padding: 10px 12px; font: 12px/1.6 system-ui, sans-serif;
     box-shadow: 0 4px 14px rgba(0,0,0,.18); width: 220px;
   }
+  .demo-panel .demo-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .demo-panel h4 { margin: 0 0 6px; font-size: 13px; color: #123; }
-  .demo-panel p { margin: 0 0 8px; color: #667; }
+  .demo-panel .demo-head h4 { margin: 0; }
+  .demo-panel p { margin: 6px 0 8px; color: #667; }
   .demo-panel button {
     display: block; width: 100%; margin: 4px 0; padding: 6px 8px;
     border: 1px solid #cfdde3; border-radius: 6px; background: #f7fbfc;
     color: #123; cursor: pointer; font: inherit;
   }
   .demo-panel button:hover { border-color: #15a08a; color: #0d6f5f; }
+  .demo-panel .demo-fold { width: auto; margin: 0; padding: 2px 8px; font-size: 11px; }
   .demo-panel .hint { color: #889; font-size: 11px; margin-top: 6px; }
+  .demo-panel.collapsed { width: auto; padding: 4px 8px; top: 6px; right: 6px; }
+  .demo-panel.collapsed > p, .demo-panel.collapsed > button, .demo-panel.collapsed > .hint { display: none; }
 </style>
 </head>
 <body>
 <iframe id="app" src="index.html" title="ClassFlow 演示"></iframe>
 <div class="demo-badge">演示模式：本地 mock，不写生产云端 / 仓库</div>
-<div class="demo-panel">
-  <h4>演示助手</h4>
+<div class="demo-panel" id="demoPanel">
+  <div class="demo-head"><h4>演示助手</h4><button type="button" id="demoFold" class="demo-fold" aria-expanded="true" aria-controls="demoPanel">收起</button></div>
   <p>仅用于现场演示，数据保存在本页内存。</p>
   <button type="button" id="seedAnswers">模拟 4 份学生作答</button>
   <button type="button" id="fillTeacher">填入教师口令</button>
@@ -94,7 +99,10 @@
         var n = parseInt(since, 10) || 0;
         return Promise.resolve(tables.qs.filter(function (r) { return r.room === cloneRoom() && r.published && r.id > n; }));
       },
-      withdrawQuestion: function () { return Promise.resolve([]); },
+      withdrawQuestion: function (id) {
+        tables.qs.forEach(function (r) { if (r.id === Number(id)) r.published = false; });
+        return Promise.resolve([]);
+      },
       submitAnswer: function (qid, choice) {
         var row = { id: ++seq.ans, question_id: parseInt(qid, 10), room: cloneRoom(), display_name: identity.nickname, choice: parseInt(choice, 10), created_at: new Date().toISOString() };
         tables.ans.push(row);
@@ -105,10 +113,12 @@
         return Promise.resolve(tables.ans.filter(function (r) { return r.question_id === parseInt(qid, 10); }));
       },
       poll: function (task, ms, onError) {
-        var timer = null, stopped = false;
+        var timer = null, stopped = false, busy = false;
         function run() {
-          if (stopped) return;
-          Promise.resolve().then(task).catch(function (e) { if (typeof onError === 'function') onError(e); });
+          if (stopped || busy) return;
+          busy = true;
+          Promise.resolve().then(task).catch(function (e) { if (typeof onError === 'function') onError(e); })
+            .then(function () { busy = false; }, function () { busy = false; });
         }
         run();
         timer = setInterval(run, ms || 2000);
@@ -135,7 +145,18 @@
 
     var statusEl = document.getElementById('demoStatus');
     function say(msg) { if (statusEl) statusEl.textContent = msg; }
-    document.getElementById('seedAnswers').onclick = function () {
+    var panel = document.getElementById('demoPanel');
+    var foldBtn = document.getElementById('demoFold');
+    function setFolded(f) {
+      if (!panel || !foldBtn) return;
+      panel.classList.toggle('collapsed', f);
+      foldBtn.textContent = f ? '展开' : '收起';
+      foldBtn.setAttribute('aria-expanded', String(!f));
+    }
+    if (foldBtn) foldBtn.onclick = function () { setFolded(!panel.classList.contains('collapsed')); };
+    // 每个动作后自动收起，避免面板遮挡弹窗右上角按钮
+    function act(fn) { return function () { fn.apply(this, arguments); setFolded(true); }; }
+    document.getElementById('seedAnswers').onclick = act(function () {
       if (!tables.qs.length) { say('请先在教师端发布一道题'); return; }
       var qid = tables.qs[tables.qs.length - 1].id;
       var teacher = identity ? clone(identity) : { role: 'teacher', room: 'T1', nickname: '老师' };
@@ -147,8 +168,8 @@
         mock.setIdentity(teacher.role, teacher.room, teacher.nickname);
         say('已模拟 4 份作答（含 1 份无效），请在教师端点「答题统计」。');
       });
-    };
-    document.getElementById('fillTeacher').onclick = function () {
+    });
+    document.getElementById('fillTeacher').onclick = act(function () {
       var d = frame.contentDocument;
       var code = d.getElementById('cfTeacherCode');
       if (!code) { say('请先点「互动」打开入口面板，再点本按钮'); return; }
@@ -158,9 +179,9 @@
       d.getElementById('cfLiveName').value = '老师';
       code.value = DEMO_TEACHER_CODE;
       say('已填入教师身份与口令，点「进入课堂」即可');
-    };
-    document.getElementById('offline').onclick = function () { failing = true; say('已模拟网络中断，约 6 秒后教师端出现降级提示。'); };
-    document.getElementById('online').onclick = function () { failing = false; say('网络已恢复，请点降级条上的「重试」。'); };
+    });
+    document.getElementById('offline').onclick = act(function () { failing = true; say('已模拟网络中断，约 6 秒后教师端出现降级提示。'); });
+    document.getElementById('online').onclick = act(function () { failing = false; say('网络已恢复，请点降级条上的「重试」。'); });
 
     w.__demo = { mock: mock, tables: tables };
   });

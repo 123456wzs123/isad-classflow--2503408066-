@@ -103,7 +103,7 @@
         .eq("room", roomOf())
         .gt("id", n)
         .order("id", {ascending:true})
-        .limit(Math.min(parseInt(limit, 10) || 50, 100));
+        .limit(Math.max(1, Math.min(parseInt(limit, 10) || 50, 100)));
       return q;
     }).then(unwrap);
   }
@@ -119,11 +119,15 @@
     if(!state.identity || state.identity.role !== "teacher") return Promise.reject(new Error("仅教师可发布题目"));
     var stem = trim(q.stem).slice(0, 500);
     if(!stem) return Promise.reject(new Error("题干不能为空"));
+    var opts = (q.options || []).map(function(o){ return trim(o).slice(0, 120); }).filter(Boolean);
+    if(opts.length < 2) return Promise.reject(new Error("至少需要两个选项"));
+    var ai = parseInt(q.answer_index, 10);
+    if(!(ai >= 0 && ai < opts.length)) ai = 0;
     var payload = {
       room: roomOf(),
       stem: stem,
-      options: JSON.stringify((q.options || []).map(function(o){ return trim(o).slice(0, 120); }).filter(Boolean)),
-      answer_index: parseInt(q.answer_index, 10) >= 0 ? parseInt(q.answer_index, 10) : 0,
+      options: JSON.stringify(opts),
+      answer_index: ai,
       explanation: trim(q.explanation || "").slice(0, 500),
       published: true,
       updated_at: new Date().toISOString()
@@ -156,7 +160,7 @@
     if(!state.identity) return Promise.reject(new Error("请先进入课堂"));
     var qid = parseInt(questionId, 10);
     var idx = parseInt(choice, 10);
-    if(!qid || idx < 0) return Promise.reject(new Error("作答无效"));
+    if(!qid || !(idx >= 0)) return Promise.reject(new Error("作答无效"));
     return ensureClient().then(function(c){
       return c.database.from("cf_answers").insert({
         question_id: qid, room: roomOf(), display_name: state.identity.nickname, choice: idx
@@ -176,12 +180,13 @@
 
   /* ---------------- 轮询调度 ---------------- */
   function poll(task, ms, onError){
-    var timer = null, stopped = false;
+    var timer = null, stopped = false, busy = false;
     function run(){
-      if(stopped) return;
+      if(stopped || busy) return;
+      busy = true;
       Promise.resolve().then(task).catch(function(e){
         if(typeof onError === "function") onError(e);
-      });
+      }).then(function(){ busy = false; }, function(){ busy = false; });
     }
     run();
     timer = setInterval(run, ms || CFG.pollMs);

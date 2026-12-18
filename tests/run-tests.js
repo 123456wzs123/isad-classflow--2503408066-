@@ -33,8 +33,12 @@ function makeEl() {
 }
 
 function makeSandbox() {
+  const listeners = {};
   const documentStub = {
-    addEventListener() {}, getElementById() { return null; }, querySelector() { return null; },
+    visibilityState: "visible",
+    _listeners: listeners,
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    getElementById() { return null; }, querySelector() { return null; },
     querySelectorAll() { return []; }, createElement() { return makeEl(); },
     body: { appendChild() {}, classList: { add() {}, remove() {} } },
     head: { appendChild() {} }, scripts: []
@@ -170,6 +174,13 @@ function loadClassFlowCloud() {
     eq(v.rows[0].学号, "2503408001");
   });
 
+  await test("解析：超过 12 列时截断到 12 列", async () => {
+    const cells = Array.from({ length: 15 }, (_, i) => "c" + i);
+    const p = CF.parseText(cells.join(",") + "\n" + cells.map((_, i) => "v" + i).join(","));
+    eq(p.header.length, 12);
+    eq(p.rows[0].length, 12);
+  });
+
   await test("解析：前导空行不导致行号偏移", async () => {
     const p = CF.parseText("\n学号,姓名\n25abc08003,李四");
     eq(p.lineNos, [3]);
@@ -295,6 +306,92 @@ function loadClassFlowCloud() {
     await new Promise((r) => setTimeout(r, 30));
     eq(runs, after, "停止后仍在轮询");
     if (fails < 2) throw new Error("失败回调次数不足：" + fails);
+  });
+
+  await test("轮询：上一次未完成时不叠加请求", async () => {
+    const CFC = loadClassFlowCloud();
+    let runs = 0, release;
+    const gate = new Promise((r) => { release = r; });
+    const stop = CFC.poll(function () { runs++; return gate; }, 5);
+    await new Promise((r) => setTimeout(r, 35));
+    eq(runs, 1, "上一次未完成时又发起了请求");
+    release();
+    await new Promise((r) => setTimeout(r, 25));
+    stop();
+    if (runs < 2) throw new Error("完成后未继续轮询：" + runs);
+  });
+
+  await test("云端：选项不足拒绝发布，答案下标越界归零，非法作答拒绝", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const inserted = [];
+    const fake = {
+      database: {
+        from(table) {
+          return {
+            insert(payload) {
+              inserted.push({ table, payload });
+              return { select() { return Promise.resolve({ data: [{ id: 1 }] }); } };
+            }
+          };
+        }
+      }
+    };
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return fake; } };
+    CFC.setIdentity("teacher", "T1", "老师");
+    let rejected = false;
+    try { await CFC.publishQuestion({ stem: "Q", options: ["A"], answer_index: 0 }); }
+    catch (e) { rejected = /至少需要两个选项/.test(e.message); }
+    eq(rejected, true);
+    await CFC.publishQuestion({ stem: "Q", options: ["A", "B"], answer_index: 3 });
+    eq(JSON.parse(inserted[0].payload.options), ["A", "B"]);
+    eq(inserted[0].payload.answer_index, 0);
+    rejected = false;
+    try { await CFC.submitAnswer(1, "x"); } catch (e) { rejected = /作答无效/.test(e.message); }
+    eq(rejected, true);
+  });
+
+  await test("同步：种子期间可见性事件不触发补拉（防重放）", async () => {
+    const sandbox = loadClassFlowSandbox();
+    const CF = sandbox.window.ClassFlow;
+    const fetches = [];
+    let release;
+    sandbox.window.ClassFlowCloud = {
+      config: { defaultRoom: "ISAD", pollMs: 50 },
+      getIdentity: () => ({ role: "student", room: "T1", nickname: "甲" }),
+      fetchDanmaku: (n) => {
+        fetches.push(n);
+        if (n === 0 && !release) return new Promise((res) => { release = () => res([{ id: 5, content: "旧弹幕", visible: true }]); });
+        return Promise.resolve([]);
+      },
+      fetchQuestions: () => Promise.resolve([]),
+      poll: () => () => {}
+    };
+    CF.startLiveSync();
+    await new Promise((r) => setTimeout(r, 0));
+    (sandbox.document._listeners.visibilitychange || []).forEach((fn) => fn());
+    await new Promise((r) => setTimeout(r, 0));
+    eq(fetches.length, 1, "种子未完成时可见性事件发起了补拉");
+    if (release) release();
+    await new Promise((r) => setTimeout(r, 10));
+    eq(CF.getLiveState().lastDm, 5);
+  });
+
+  await test("同步：未开始同步前可见性事件不补拉（防重放）", async () => {
+    const sandbox = loadClassFlowSandbox();
+    const CF = sandbox.window.ClassFlow;
+    let dm = 0, q = 0;
+    sandbox.window.ClassFlowCloud = {
+      config: { defaultRoom: "ISAD", pollMs: 50 },
+      getIdentity: () => ({ role: "student", room: "T1", nickname: "甲" }),
+      fetchDanmaku: () => { dm++; return Promise.resolve([]); },
+      fetchQuestions: () => { q++; return Promise.resolve([]); },
+      poll: () => () => {}
+    };
+    (sandbox.document._listeners.visibilitychange || []).forEach((fn) => fn());
+    await new Promise((r) => setTimeout(r, 5));
+    eq([dm, q], [0, 0], "同步未开始时可见性事件发起了拉取");
+    eq(CF.getLiveState().seeding, true);
   });
 
   await test("同步：种子失败进入降级且不启动轮询，恢复后重试成功", async () => {

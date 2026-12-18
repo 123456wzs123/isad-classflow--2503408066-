@@ -13,7 +13,8 @@
   var REPO_FILE = "选课名单.json";
   var XLSX_LIB = "../vendor/xlsx.full.min.js";
   var DB_NAME = "isad-classflow";
-  var GH_API = "https://api.github.com/repos/DSDH-Python/ISAD";
+  var GH_REPO = "123456wzs123/isad-classflow--2503408066-";
+  var GH_API = "https://api.github.com/repos/" + GH_REPO;
   var GH_BRANCH = "main";
   var GH_TOKEN_KEY = "isad_classflow_github_token_v1";
   var STATUS = ["正常", "请假", "缺勤", "迟到", "早退", "其他"];
@@ -28,7 +29,7 @@
   var DMPREFS_KEY = "isad_classflow_danmaku_prefs_v1";
   var DM_DEFAULT_PT = 14;
   var DM_PT_MIN = 8, DM_PT_MAX = 48;
-  var DM_PT_PRESETS = [10, 10.5, 11, 12, 14, 16, 18, 20, 24];
+  var DM_PT_PRESETS = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 48];
   var DM_OLD_SIZE_PT = {sm:11, md:14, lg:18};
   var DM_FONTS = {
     default: "",
@@ -52,7 +53,7 @@
     rosterView: {filter:"全部", keyword:""},
     xlsxPromise: null,
     githubToken: "",
-    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, dmList:[], ownDmIds:{}, fail:{dm:0, q:0}, degraded:false, startToken:0},
+    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, dmList:[], ownDmIds:{}, fail:{dm:0, q:0}, degraded:false, seeding:true, startToken:0},
     archive: null,
     archiveSeq: 0,
     danmakuPrefs: null,
@@ -179,7 +180,7 @@
     var width = 0;
     matrix.forEach(function(r){ if(r.length > width) width = r.length; });
     if(width > 12) width = 12;
-    matrix.forEach(function(r){ while(r.length < width) r.push(""); });
+    matrix.forEach(function(r){ while(r.length < width) r.push(""); if(r.length > width) r.length = width; });
     var hasHeader = matrix[0].some(function(c){
       return /学号|姓名|专业|序号|student|name|major|^id$|^no\.?$/i.test(trim(c));
     });
@@ -667,7 +668,7 @@
   function openUploadModal(){
     var token = getToken();
     var body =
-      '<p class="cf-sub">将当前名单直接提交到线上仓库 <code>DSDH-Python/ISAD</code> → <code>' + REPO_FILE + '</code>（<code>' + GH_BRANCH + '</code> 分支）。</p>' +
+      '<p class="cf-sub">将当前名单直接提交到线上仓库 <code>' + GH_REPO + '</code> → <code>' + REPO_FILE + '</code>（<code>' + GH_BRANCH + '</code> 分支）。</p>' +
       '<label class="cf-field"><span>GitHub Personal Access Token</span>' +
         '<input type="password" id="cfToken" autocomplete="off" spellcheck="false" placeholder="ghp_… 或 github_pat_…" value="' + esc(token) + '">' +
       '</label>' +
@@ -690,17 +691,20 @@
       else sessionStorage.removeItem(GH_TOKEN_KEY);
     } catch(e){}
     var status = byId("cfUploadStatus");
+    var btn = document.querySelector('#cfModal [data-cf-modal="doUpload"]');
+    if(btn){ btn.disabled = true; btn.textContent = "上传中…"; }
     status.textContent = "正在检查线上文件…";
     var text = rosterJson();
     getOnlineSha(token).then(function(sha){
       status.textContent = "正在提交到 GitHub…";
       return putOnline(token, text, sha);
     }).then(function(res){
-      var url = res.html_url || ("https://github.com/DSDH-Python/ISAD/blob/" + GH_BRANCH + "/" + ghPath());
+      var url = res.html_url || ("https://github.com/" + GH_REPO + "/blob/" + GH_BRANCH + "/" + ghPath());
       status.innerHTML = '✓ 已上传并提交 · <a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">查看线上文件 →</a>';
       status.className = "cf-sub cf-ok-inline";
       toast("已上传到线上仓库");
     }).catch(function(e){
+      if(btn){ btn.disabled = false; btn.textContent = "上传并提交"; }
       var msg = (e && e.message) || "未知错误";
       if(msg.indexOf("fetch") > -1 || msg.indexOf("Failed") > -1) msg = "网络请求失败，请检查网络后重试";
       status.textContent = "上传失败：" + msg;
@@ -806,10 +810,13 @@
         if(!stem || !stem.value.trim()){ toast("请输入题干", "warn"); return; }
         var list = opts.value.split(/\r?\n/).map(function(x){ return x.trim(); }).filter(Boolean);
         if(list.length < 2){ toast("至少填写两个选项", "warn"); return; }
-        cloud().publishQuestion({stem:stem.value, options:list, answer_index:ans.value}).then(function(rows){
+        if(list.length > 4){ toast("最多填写 4 个选项（A/B/C/D）", "warn"); return; }
+        var ai = parseInt(ans.value, 10);
+        if(!(ai >= 0 && ai < list.length)){ toast("正确答案需在已填写的选项范围内", "warn"); return; }
+        cloud().publishQuestion({stem:stem.value, options:list, answer_index:ai}).then(function(rows){
           var row = rows && rows[0];
           var id = liveIdentity();
-          if(row && row.id != null) rememberAnswer(id ? id.room : cloud().config.defaultRoom, row.id, ans.value);
+          if(row && row.id != null) rememberAnswer(id ? id.room : cloud().config.defaultRoom, row.id, ai);
           toast("题目已发布给学生端"); stem.value = ""; opts.value = ""; refreshTeacherList();
         }).catch(function(err){ toast(err.message, "warn"); });
       }
@@ -1181,6 +1188,9 @@
   }
   function stopLiveSync(){
     state.live.startToken = (state.live.startToken || 0) + 1;
+    state.live.seeding = false;
+    state.live.lastDm = 0;
+    state.live.lastQ = 0;
     state.live.lastQuestion = null;
     if(state.live.dmStop){ state.live.dmStop(); state.live.dmStop = null; }
     if(state.live.qStop){ state.live.qStop(); state.live.qStop = null; }
@@ -1266,6 +1276,7 @@
     var token = ++state.live.startToken;
     state.live.fail = {dm:0, q:0};
     state.live.degraded = false;
+    state.live.seeding = true;
     hideSyncBanner();
     Promise.all([
       seedCursor(function(n){ return cloud().fetchDanmaku(n, 100); }, 100)
@@ -1276,6 +1287,7 @@
         .catch(function(){ return {ok:false, id:0, last:null}; })
     ]).then(function(seeds){
       if(token !== state.live.startToken) return;
+      state.live.seeding = false;
       var cur = liveIdentity();
       if(!cur) return;
       if(!seeds[0].ok || !seeds[1].ok){
@@ -1296,6 +1308,7 @@
     var id = liveIdentity();
     if(!id || !hasCloud()) return;
     if(state.live.degraded){ startLiveSync(); return; }
+    if(state.live.seeding) return;
     cloud().fetchDanmaku(state.live.lastDm).then(function(rows){ handleDanmakuRows(rows, id); }).catch(function(){});
     cloud().fetchQuestions(state.live.lastQ).then(function(rows){ handleQuestionRows(rows, id); }).catch(function(){});
   }
@@ -1305,8 +1318,9 @@
     if(!m || m.hidden) return;
     var box = byId("cfLiveDmList");
     if(box){
-      cloud().fetchDanmaku(0, 100).then(function(rows){
-        box.innerHTML = rows.length ? rows.slice().reverse().map(function(r){
+      collectDanmakuAll().then(function(all){
+        var rows = all.slice(-100).reverse();
+        box.innerHTML = rows.length ? rows.map(function(r){
           return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
             '<span class="cf-dm-text">' + esc(r.content) + "</span>" +
             (r.visible !== false ? '<button type="button" class="cf-dm-hide" data-hide="' + r.id + '">隐藏</button>' : '<span class="cf-dm-hidden">已隐藏</span>') +
@@ -1316,8 +1330,9 @@
     }
     var qbox = byId("cfLiveQuestionList");
     if(qbox){
-      cloud().fetchQuestions(0).then(function(rows){
-        qbox.innerHTML = rows.length ? rows.slice().reverse().map(function(r){
+      collectQuestionsAll().then(function(all){
+        var rows = all.slice(-100).reverse();
+        qbox.innerHTML = rows.length ? rows.map(function(r){
           var opts = parseOptions(r.options);
           return '<div class="cf-q-row"><b>#' + r.id + " " + esc(r.stem) + "</b>" +
             '<span class="cf-sub">' + opts.map(function(o, i){ return "ABCD"[i] + ". " + esc(o); }).join(" · ") + "</span>" +
@@ -1388,7 +1403,7 @@
     var room = id ? id.room : (cloud() ? cloud().config.defaultRoom : "ISAD");
     Promise.all([
       cloud().fetchAnswers(qid),
-      cloud().fetchQuestions(0)
+      collectQuestionsAll()
     ]).then(function(res){
       var rows = res[0] || [];
       var list = res[1] || [];
@@ -1464,7 +1479,9 @@
     // shortcut: 假设云端返回行 id（SDK 返回 representation）；无 id 时轮询可能重复回显一次
     if(row && row.id != null) state.live.ownDmIds[row.id] = true;
     f.value = "";
+    var layer = byId("cfDanmaku");
     shoot(text, "own");
+    if(!layer || layer.hidden) toast("弹幕已发送");
     f.focus();
   }).catch(function(err){ toast(err.message, "warn"); });
   }
@@ -1691,14 +1708,7 @@
     item.style.fontSize = (kind === "own" ? p.ownSize : p.otherSize) + "pt";
     item.style.fontFamily = DM_FONTS[p.font] || "";
     item.style.animationDuration = "12s";
-    if(kind === "own"){
-      var badge = document.createElement("i");
-      badge.className = "cf-dm-me";
-      badge.textContent = "我";
-      item.appendChild(badge);
-    } else {
-      item.style.color = p.color;
-    }
+    if(kind !== "own") item.style.color = p.color;
     item.appendChild(document.createTextNode(text));
     layer.appendChild(item);
     item.addEventListener("animationend", function(){ item.remove(); });
@@ -1730,6 +1740,16 @@
     f.value = "";
     f.focus();
   }
+  function syncSizePreset(sel, value, minPt){
+    if(!sel) return;
+    var list = DM_PT_PRESETS.slice();
+    if(list.indexOf(value) < 0) list.push(value);
+    list.sort(function(a, b){ return a - b; });
+    sel.innerHTML = list.map(function(v){
+      return '<option value="' + v + '"' + (v === value ? " selected" : "") + (v < minPt ? " disabled" : "") + ">" + v + " pt</option>";
+    }).join("");
+    sel.value = String(value);
+  }
   function syncDanmakuSizeInputs(){
     var p = danmakuPrefs();
     var own = byId("cfDmpOwnSize"), other = byId("cfDmpOtherSize"), font = byId("cfDmpFont");
@@ -1738,6 +1758,8 @@
     other.value = p.otherSize;
     own.min = p.otherSize;
     if(font) font.value = p.font;
+    syncSizePreset(byId("cfDmpOwnPreset"), p.ownSize, p.otherSize);
+    syncSizePreset(byId("cfDmpOtherPreset"), p.otherSize, DM_PT_MIN);
   }
   function syncDanmakuColorButtons(){
     var box = byId("cfDmpColors");
@@ -1761,9 +1783,12 @@
         '<div class="cf-dmp-row"><input id="cfDanmakuText" type="text" maxlength="60" placeholder="说点什么…" aria-label="弹幕内容">' +
           '<button type="button" class="cf-btn cf-dmp-send" data-dmp="send">发送</button></div>' +
         '<div class="cf-dmp-opts">' +
-          '<label class="cf-dmp-size">我的字号 <input type="number" id="cfDmpOwnSize" min="8" max="48" step="0.5" list="cfDmpSizeList" aria-label="我的弹幕字号（pt）"> pt</label>' +
-          '<label class="cf-dmp-size">其他字号 <input type="number" id="cfDmpOtherSize" min="8" max="48" step="0.5" list="cfDmpSizeList" aria-label="其他弹幕字号（pt）"> pt</label>' +
-          '<datalist id="cfDmpSizeList">' + DM_PT_PRESETS.map(function(v){ return '<option value="' + v + '"></option>'; }).join("") + "</datalist>" +
+          '<label class="cf-dmp-size">我的字号 <input type="number" id="cfDmpOwnSize" min="8" max="48" step="1" aria-label="我的弹幕字号（pt），可直接输入或从右侧下拉选择"> pt</label>' +
+          '<select id="cfDmpOwnPreset" title="选择我的字号" aria-label="我的字号选择"></select>' +
+        "</div>" +
+        '<div class="cf-dmp-opts">' +
+          '<label class="cf-dmp-size">其他字号 <input type="number" id="cfDmpOtherSize" min="8" max="48" step="1" aria-label="其他弹幕字号（pt），可直接输入或从右侧下拉选择"> pt</label>' +
+          '<select id="cfDmpOtherPreset" title="选择其他字号" aria-label="其他字号选择"></select>' +
         "</div>" +
         '<div class="cf-dmp-opts">' +
           '<label class="cf-dmp-font">字体 <select id="cfDmpFont" aria-label="弹幕字体">' +
@@ -1776,7 +1801,7 @@
           '<div class="cf-dmp-colors" id="cfDmpColors" aria-label="其他弹幕颜色">' +
             DM_COLORS.map(function(c){ return '<button type="button" class="cf-dmp-color" data-color="' + c + '" style="background:' + c + '" aria-label="颜色 ' + c + '"></button>'; }).join("") +
           "</div></div>" +
-        '<div class="cf-dmp-foot"><span>仅本机显示；我的弹幕带「我」标识</span>' +
+        '<div class="cf-dmp-foot"><span>仅本机显示；我的弹幕带高亮边框</span>' +
           '<button type="button" class="cf-dmp-stop" data-dmp="stop">关闭弹幕</button></div>';
       document.body.appendChild(p);
       p.addEventListener("click", function(e){
@@ -1792,20 +1817,24 @@
         if(e.key === "Enter"){ e.preventDefault(); sendLocalDanmaku(); }
         else if(e.key === "Escape"){ closeDanmakuPanel(); }
       });
-      p.querySelector("#cfDmpOwnSize").addEventListener("change", function(){
+      function applyOwnSize(v){
         var q = danmakuPrefs();
-        q.ownSize = clampPt(this.value, q.ownSize);
+        q.ownSize = clampPt(v, q.ownSize);
         if(q.ownSize < q.otherSize) q.ownSize = q.otherSize;
         saveDanmakuPrefs(q);
         syncDanmakuSizeInputs();
-      });
-      p.querySelector("#cfDmpOtherSize").addEventListener("change", function(){
+      }
+      function applyOtherSize(v){
         var q = danmakuPrefs();
-        q.otherSize = clampPt(this.value, q.otherSize);
+        q.otherSize = clampPt(v, q.otherSize);
         if(q.ownSize < q.otherSize) q.ownSize = q.otherSize;
         saveDanmakuPrefs(q);
         syncDanmakuSizeInputs();
-      });
+      }
+      p.querySelector("#cfDmpOwnSize").addEventListener("change", function(){ applyOwnSize(this.value); });
+      p.querySelector("#cfDmpOwnPreset").addEventListener("change", function(){ applyOwnSize(this.value); });
+      p.querySelector("#cfDmpOtherSize").addEventListener("change", function(){ applyOtherSize(this.value); });
+      p.querySelector("#cfDmpOtherPreset").addEventListener("change", function(){ applyOtherSize(this.value); });
       p.querySelector("#cfDmpFont").addEventListener("change", function(){
         var q = danmakuPrefs();
         q.font = this.value;
@@ -1883,7 +1912,7 @@
     else loadFromRepo(true).catch(function(){});
     initDock();
     if(cloud() && cloud().getIdentity()){
-      cloud().ready().then(startLiveSync).catch(function(){});
+      cloud().ready().then(startLiveSync).catch(function(){ startLiveSync(); });
     }
   });
 
