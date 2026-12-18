@@ -1,7 +1,16 @@
 diff --git a/classflow-cloud.js b/classflow-cloud.js
-index 544001f..7f24500 100644
+index 544001f..0e5ac83 100644
 --- a/classflow-cloud.js
 +++ b/classflow-cloud.js
+@@ -9,7 +9,7 @@
+ 
+   /* publicConfig 来自云服务开通返回值，可直接随静态站点分发 */
+   var CFG = {
+-    endpoint: "https://isad-classflow.app.workbuddy.host",
++    endpoint: (typeof window !== "undefined" && window.CF_CLOUD_ENDPOINT) || "https://isad-classflow.app.workbuddy.host",
+     oauthRelayBaseUrl: "https://www.workbuddy.cn/v2/as/genie-baas/oauth",
+     publishableKey: "wbpk_toVO64kJ8hHUM8rxfKeMGi_DJbJQYTwlr8gceOzDv9EeggtRH553m6N",
+     sdkLocal: "../vendor/workbuddy-cloud-sdk.global.js",
 @@ -20,6 +20,9 @@
    };
  
