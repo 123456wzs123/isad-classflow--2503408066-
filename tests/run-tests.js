@@ -152,11 +152,53 @@ function loadClassFlowCloud() {
     eq(v.stats.missingMajor, 1);
   });
 
-  await test("校验：无学号保留姓名并占位", async () => {
+  await test("校验：缺学号的记录跳过（不使用占位学号）", async () => {
     const p = CF.parseText("学号,姓名,专业\n,王五,信息");
     const v = CF.validateRoster(p, CF.guessMapping(p), []);
-    eq([v.stats.ok, v.stats.noId], [1, 1]);
-    eq(v.rows[0].学号, "—1");
+    eq([v.stats.ok, v.stats.skipped, v.stats.noId], [0, 1, 1]);
+    eq(v.rows.length, 0);
+  });
+
+  await test("校验：缺姓名的记录跳过", async () => {
+    const p = CF.parseText("学号,姓名,专业\n2503408001,,信息\n2503408002,李四,信息");
+    const v = CF.validateRoster(p, CF.guessMapping(p), []);
+    eq([v.stats.ok, v.stats.skipped, v.stats.noName], [1, 1, 1]);
+    eq(v.rows[0].姓名, "李四");
+  });
+
+  await test("校验：导入时状态只能预设正常/请假", async () => {
+    const p = CF.parseText("学号,姓名,状态\n2503408001,张三,请假\n2503408002,李四,迟到\n2503408003,王五,正常");
+    const v = CF.validateRoster(p, CF.guessMapping(p), []);
+    eq(v.rows.map((r) => r.状态), ["请假", "正常", "正常"]);
+    eq(v.stats.statusAdjusted, 1);
+    if (!/迟到/.test(v.issues.filter((x) => x.type === "statusAdjusted")[0].message)) throw new Error("缺状态提示");
+  });
+
+  await test("题目：options 中的 __meta 解析为限时，不进入选项", async () => {
+    const raw = JSON.stringify(["甲", "乙", { __meta: 1, duration: 60, deadline: 1700000000000 }]);
+    const pq = CF.parseQuestion(raw);
+    eq(pq.options, ["甲", "乙"]);
+    eq([pq.duration, pq.deadline], [60, 1700000000000]);
+    eq(pq.options.length, 2);
+  });
+
+  await test("名单分片：重组最近一次分片名单", async () => {
+    const data = JSON.stringify([{ s: "2503408001", n: "张三", st: "请假" }, { s: "2503408002", n: "李四", st: "正常" }]);
+    const parts = [data.slice(0, 20), data.slice(20)];
+    const rows = parts.map((d, i) => ({ id: i + 1, content: "\u0001CF:" + JSON.stringify({ t: "roster", p: "r1", i, n: parts.length, d }) }));
+    rows.push({ id: 3, content: "\u0001CF:" + JSON.stringify({ t: "roster", p: "r2", i: 0, n: 1, d: "[]" }) });
+    eq(CF.parseRosterChunks(rows), []);
+    eq(CF.parseRosterChunks(rows.slice(0, 2)).map((s) => [s.学号, s.姓名, s.状态]), [["2503408001", "张三", "请假"], ["2503408002", "李四", "正常"]]);
+  });
+
+  await test("作答者识别与未作答统计（学号优先、排除请假）", async () => {
+    const roster = [{ 学号: "2503408001", 姓名: "张三", 状态: "正常" }, { 学号: "2503408002", 姓名: "李四", 状态: "请假" }, { 学号: "2503408003", 姓名: "王五", 状态: "正常" }];
+    eq(CF.sidFromDisplay("张三（2503408001）", roster), "2503408001");
+    eq(CF.sidFromDisplay("王五", roster), "2503408003");
+    const r = CF.computeNonResponders(7, [{ display_name: "张三（2503408001）", choice: 0 }], roster);
+    eq(r.done.map((s) => s.学号), ["2503408001"]);
+    eq(r.non.map((s) => s.学号), ["2503408003"]);
+    eq(r.leave.map((s) => s.学号), ["2503408002"]);
   });
 
   await test("校验：与已有名单重复时跳过", async () => {
@@ -281,6 +323,34 @@ function loadClassFlowCloud() {
     const sum = JSON.parse(v.files[4].text);
     eq(sum.题目[0].正确率, 100);
     eq(sum.作答数, 1);
+  });
+
+  await test("归档：限时题目的 __meta 不进入 questions.json 选项", async () => {
+    const v = CF.buildArchive({
+      room: "2025/C01", date: "2026-12-18",
+      questions: [{ id: 5, stem: "Q?", options: JSON.stringify(["甲", "乙", { __meta: 1, duration: 60, deadline: Date.now() + 60000 }]), published: true }],
+      answers: [{ question_id: 5, display_name: "张三（2503408001）", choice: 1 }],
+      answerKeys: { "5": 1 }
+    }, () => "h");
+    const q = JSON.parse(v.files[2].text)[0];
+    eq(q.选项, ["甲", "乙"]);
+    const sum = JSON.parse(v.files[4].text);
+    eq(sum.题目[0].正确率, 100);
+  });
+
+  await test("云端：发布题目携带限时写入 options 的 __meta", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const inserted = [];
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from() { return { insert(payload) { inserted.push(payload); return { select() { return Promise.resolve({ data: [{ id: 9, options: payload.options }] }); } }; } }; } } }; } };
+    CFC.setIdentity("teacher", "2025/C01", "老师", { grade: "2025", course: "C01" });
+    await CFC.publishQuestion({ stem: "Q", options: ["甲", "乙"], answer_index: 1, duration: 45 });
+    const opts = JSON.parse(inserted[0].options);
+    eq(opts.slice(0, 2), ["甲", "乙"]);
+    eq(opts[2].duration, 45);
+    if (!(opts[2].deadline > Date.now())) throw new Error("deadline 未设置");
+    eq(inserted[0].answer_index, 1);
+    eq(inserted[0].room, "2025/C01");
   });
 
   await test("归档：空数据可生成", async () => {

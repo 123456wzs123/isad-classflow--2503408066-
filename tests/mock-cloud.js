@@ -9,7 +9,8 @@ function createMockCloud(opts) {
   var latency = opts.latency || 0;
   var failEvery = opts.failEvery || 0;
 
-  var tables = { danmaku: [], questions: [], answers: [] };
+  var CTRL_PREFIX = "\u0001CF:";
+  var tables = { danmaku: [], questions: [], answers: [], courses: [] };
   var seq = { danmaku: 0, questions: 0, answers: 0 };
   var identity = null;
   var failRemaining = 0;
@@ -38,8 +39,13 @@ function createMockCloud(opts) {
     // ---- 身份 ----
     ready: function () { return Promise.resolve(true); },
     getIdentity: function () { return identity; },
-    setIdentity: function (role, r, nickname) {
+    setIdentity: function (role, r, nickname, extra) {
       identity = { role: role, room: trim(r) || room, nickname: trim(nickname) || "同学" };
+      if (extra && typeof extra === "object") {
+        Object.keys(extra).forEach(function (k) {
+          if (k !== "role" && k !== "room" && k !== "nickname" && extra[k] !== undefined) identity[k] = extra[k];
+        });
+      }
       return identity;
     },
     clearIdentity: function () { identity = null; },
@@ -80,12 +86,19 @@ function createMockCloud(opts) {
         if (!identity || identity.role !== "teacher") throw new Error("仅教师可发布题目");
         var stem = trim(q.stem).slice(0, 500);
         if (!stem) throw new Error("题干不能为空");
+        var opts = (q.options || []).map(function (o) { return trim(o).slice(0, 120); }).filter(Boolean);
+        if (opts.length < 2) throw new Error("至少需要两个选项");
+        var stored = opts.slice();
+        var dur = parseInt(q.duration, 10);
+        if (dur > 0) { dur = Math.max(5, Math.min(3600, dur)); stored.push({ __meta: 1, duration: dur, deadline: Date.now() + dur * 1000 }); }
+        var ai = parseInt(q.answer_index, 10);
+        if (!(ai >= 0 && ai < opts.length)) ai = 0;
         var row = {
           id: ++seq.questions,
           room: currentRoom(),
           stem: stem,
-          options: JSON.stringify((q.options || []).map(function (o) { return trim(o).slice(0, 120); }).filter(Boolean)),
-          answer_index: parseInt(q.answer_index, 10) >= 0 ? parseInt(q.answer_index, 10) : 0,
+          options: JSON.stringify(stored),
+          answer_index: ai,
           explanation: trim(q.explanation || "").slice(0, 500),
           published: true,
           created_at: now(),
@@ -120,7 +133,8 @@ function createMockCloud(opts) {
         var qid = parseInt(questionId, 10);
         var idx = parseInt(choice, 10);
         if (!qid || idx < 0) throw new Error("作答无效");
-        var row = { id: ++seq.answers, question_id: qid, room: currentRoom(), display_name: identity.nickname, choice: idx, created_at: now() };
+        var dname = identity.sid ? (identity.nickname + "（" + identity.sid + "）") : identity.nickname;
+        var row = { id: ++seq.answers, question_id: qid, room: currentRoom(), display_name: dname, choice: idx, created_at: now() };
         tables.answers.push(row);
         return [clone(row)];
       });
@@ -132,6 +146,29 @@ function createMockCloud(opts) {
           .slice(0, 500)
           .map(clone);
       });
+    },
+
+    // ---- 课程目录与跨房间读取（与云端同签名）----
+    fetchRoomDanmaku: function (r, sinceId, limit) {
+      var n = parseInt(sinceId, 10) || 0;
+      return gate("fetchRoomDanmaku").then(function () {
+        return tables.danmaku
+          .filter(function (row) { return row.room === trim(r) && row.id > n; })
+          .slice(0, Math.max(1, Math.min(parseInt(limit, 10) || 100, 100)))
+          .map(clone);
+      });
+    },
+    createCourse: function (course) {
+      return gate("createCourse").then(function () {
+        var entry = { t: "course", id: trim(course.grade) + "/" + trim(course.course), grade: trim(course.grade), course: trim(course.course), name: trim(course.name), teacher: trim(course.teacher), created_at: now() };
+        var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify(entry), nickname: entry.teacher, visible: true, created_at: now() };
+        tables.danmaku.push(row);
+        tables.courses.push(entry);
+        return [clone(row)];
+      });
+    },
+    fetchCourses: function () {
+      return gate("fetchCourses").then(function () { return tables.courses.map(clone); });
     },
 
     // ---- 轮询（与云端同签名）----
@@ -149,7 +186,8 @@ function createMockCloud(opts) {
     // ---- 测试辅助 ----
     failNext: function (n) { failRemaining = Number(n) || 1; },
     getCalls: function () { return calls; },
-    tables: tables
+    tables: tables,
+    CTRL_PREFIX: CTRL_PREFIX
   };
 }
 

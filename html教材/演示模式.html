@@ -57,7 +57,8 @@
     var w = frame.contentWindow;
     if (!w || !w.ClassFlowCloud) { setTimeout(function () { frame.dispatchEvent(new Event('load')); }, 100); return; }
 
-    var tables = { dm: [], qs: [], ans: [] };
+    var CTRL_PREFIX = '\u0001CF:';
+    var tables = { dm: [], qs: [], ans: [], courses: [] };
     var seq = { dm: 0, qs: 0, ans: 0 };
     var identity = null;
     var failing = false;
@@ -66,13 +67,21 @@
     var TAB_ID = 'tab-' + Math.random().toString(36).slice(2, 10);
     var channel = null;
     try { channel = new BroadcastChannel('isad-classflow-demo-cloud-v1'); } catch (e) {}
-    function sortTable(t) { tables[t].sort(function (a, b) { return Number(a.id) - Number(b.id); }); }
+    function sortTable(t) {
+      if (t === 'courses') { tables[t].sort(function (a, b) { return String(a.id).localeCompare(String(b.id)); }); return; }
+      tables[t].sort(function (a, b) { return Number(a.id) - Number(b.id); });
+    }
     function maxId(t) { return tables[t].reduce(function (m, r) { return Math.max(m, Number(r.id) || 0); }, 0); }
     // shortcut: 多标签同时写入时序号可能相同，演示场景（单教师+少量学生）足够；跨设备请用真实云端
     function nextId(t) { seq[t] = Math.max(seq[t] || 0, maxId(t)) + 1; return seq[t]; }
     function emit(msg) { if (channel) { msg.src = TAB_ID; try { channel.postMessage(msg); } catch (e) {} } }
     function mergeRow(t, row) {
       if (!row || !tables[t]) return;
+      if (t === 'courses') {
+        if (!tables.courses.some(function (r) { return r.id === row.id; })) tables.courses.push(clone(row));
+        sortTable(t);
+        return;
+      }
       if (!tables[t].some(function (r) { return r.id === row.id; })) tables[t].push(clone(row));
       seq[t] = Math.max(seq[t] || 0, Number(row.id) || 0);
       sortTable(t);
@@ -86,7 +95,7 @@
         if (!m || m.src === TAB_ID) return;
         if (m.type === 'hello') emit({ type: 'snapshot', tables: clone(tables) });
         else if (m.type === 'snapshot') {
-          ['dm', 'qs', 'ans'].forEach(function (t) {
+          ['dm', 'qs', 'ans', 'courses'].forEach(function (t) {
             ((m.tables || {})[t] || []).forEach(function (r) { mergeRow(t, r); });
           });
         } else if (m.type === 'insert') mergeRow(m.table, m.row);
@@ -99,8 +108,13 @@
       config: { defaultRoom: 'ISAD', teacherCode: DEMO_TEACHER_CODE, pollMs: 2000 },
       ready: function () { return Promise.resolve(true); },
       getIdentity: function () { return identity; },
-      setIdentity: function (role, room, nick) {
+      setIdentity: function (role, room, nick, extra) {
         identity = { role: role, room: (room || 'T1').trim(), nickname: nick };
+        if (extra && typeof extra === 'object') {
+          Object.keys(extra).forEach(function (k) {
+            if (k !== 'role' && k !== 'room' && k !== 'nickname' && extra[k] !== undefined) identity[k] = extra[k];
+          });
+        }
         return identity;
       },
       clearIdentity: function () { identity = null; },
@@ -123,7 +137,14 @@
       },
       publishQuestion: function (q) {
         if (!identity || identity.role !== 'teacher') return Promise.reject(new Error('仅教师可发布题目'));
-        var row = { id: nextId('qs'), room: cloneRoom(), stem: q.stem, options: JSON.stringify(q.options), published: true, created_at: new Date().toISOString() };
+        var opts = (q.options || []).map(function (o) { return String(o).trim(); }).filter(Boolean);
+        if (opts.length < 2) return Promise.reject(new Error('至少需要两个选项'));
+        var stored = opts.slice();
+        var dur = parseInt(q.duration, 10);
+        if (dur > 0) { dur = Math.max(5, Math.min(3600, dur)); stored.push({ __meta: 1, duration: dur, deadline: Date.now() + dur * 1000 }); }
+        var ai = parseInt(q.answer_index, 10);
+        if (!(ai >= 0 && ai < opts.length)) ai = 0;
+        var row = { id: nextId('qs'), room: cloneRoom(), stem: q.stem, options: JSON.stringify(stored), answer_index: ai, published: true, created_at: new Date().toISOString() };
         tables.qs.push(row);
         emit({ type: 'insert', table: 'qs', row: row });
         return Promise.resolve([clone(row)]);
@@ -139,7 +160,8 @@
         return Promise.resolve([]);
       },
       submitAnswer: function (qid, choice) {
-        var row = { id: nextId('ans'), question_id: parseInt(qid, 10), room: cloneRoom(), display_name: identity.nickname, choice: parseInt(choice, 10), created_at: new Date().toISOString() };
+        var dname = identity.sid ? (identity.nickname + '（' + identity.sid + '）') : identity.nickname;
+        var row = { id: nextId('ans'), question_id: parseInt(qid, 10), room: cloneRoom(), display_name: dname, choice: parseInt(choice, 10), created_at: new Date().toISOString() };
         tables.ans.push(row);
         emit({ type: 'insert', table: 'ans', row: row });
         return Promise.resolve([clone(row)]);
@@ -148,6 +170,20 @@
         if (failing) return Promise.reject(new Error('demo 网络中断'));
         return Promise.resolve(tables.ans.filter(function (r) { return r.question_id === parseInt(qid, 10); }));
       },
+      fetchRoomDanmaku: function (room, since, limit) {
+        var n = parseInt(since, 10) || 0;
+        var r = String(room || '').trim();
+        return Promise.resolve(tables.dm.filter(function (row) { return row.room === r && row.id > n; }).slice(0, Math.max(1, Math.min(parseInt(limit, 10) || 100, 100))).map(clone));
+      },
+      createCourse: function (course) {
+        var entry = { id: String(course.grade).trim() + '/' + String(course.course).trim(), grade: String(course.grade).trim(), course: String(course.course).trim(), name: String(course.name).trim(), teacher: String(course.teacher).trim(), created_at: new Date().toISOString() };
+        if (!tables.courses.some(function (c) { return c.id === entry.id; })) {
+          tables.courses.push(entry);
+          emit({ type: 'insert', table: 'courses', row: entry });
+        }
+        return Promise.resolve([clone(entry)]);
+      },
+      fetchCourses: function () { return Promise.resolve(clone(tables.courses)); },
       poll: function (task, ms, onError) {
         var timer = null, stopped = false, busy = false;
         function run() {
@@ -201,20 +237,22 @@
         mock.setIdentity('student', teacher.room, p[0]);
         return mock.submitAnswer(qid, p[1]);
       })).then(function () {
-        mock.setIdentity(teacher.role, teacher.room, teacher.nickname);
+        mock.setIdentity(teacher.role, teacher.room, teacher.nickname, teacher);
         say('已模拟 4 份作答（含 1 份无效），请在教师端点「答题统计」。');
       });
     });
     document.getElementById('fillTeacher').onclick = act(function () {
       var d = frame.contentDocument;
-      var code = d.getElementById('cfTeacherCode');
-      if (!code) { say('请先点「互动」打开入口面板，再点本按钮'); return; }
       var role = d.getElementById('cfLiveRole');
+      if (!role) { say('请先点「互动」打开入口面板，再点本按钮'); return; }
       if (role) { role.value = 'teacher'; role.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); }
-      d.getElementById('cfLiveRoom').value = 'T1';
-      d.getElementById('cfLiveName').value = '老师';
-      code.value = DEMO_TEACHER_CODE;
-      say('已填入教师身份与口令，点「进入课堂」即可');
+      var set = function (id, val) { var el = d.getElementById(id); if (el) el.value = val; };
+      set('cfTGrade', '2025');
+      set('cfTCourse', 'C01');
+      set('cfTCourseName', '信息系统分析与设计');
+      set('cfTName', '老师');
+      set('cfTeacherCode', DEMO_TEACHER_CODE);
+      say('已填入教师课程信息与口令，点「进入课堂」即可');
     });
     document.getElementById('offline').onclick = act(function () { failing = true; say('已模拟网络中断，约 6 秒后教师端出现降级提示。'); });
     document.getElementById('online').onclick = act(function () { failing = false; say('网络已恢复，请点降级条上的「重试」。'); });

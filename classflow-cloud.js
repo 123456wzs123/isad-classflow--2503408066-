@@ -20,6 +20,9 @@
   };
 
   var ID_KEY = "isad_classflow_live_identity_v1";
+  /* 控制消息（签到/在线心跳/名单同步/课程目录）复用 cf_danmaku 表：content 以 \u0001CF: 开头，UI 与归档均过滤 */
+  var CTRL_PREFIX = "\u0001CF:";
+  var CATALOG_ROOM = "__catalog__";
   var state = {
     client: null,
     readyPromise: null,
@@ -72,11 +75,18 @@
       return obj && obj.role && obj.nickname ? obj : null;
     } catch(e){ return null; }
   }
-  function setIdentity(role, room, nickname){
-    state.identity = {role: role, room: trim(room) || CFG.defaultRoom, nickname: trim(nickname) || "同学"};
+  function setIdentity(role, room, nickname, extra){
+    var id = {role: role, room: trim(room) || CFG.defaultRoom, nickname: trim(nickname) || "同学"};
+    if(extra && typeof extra === "object"){
+      Object.keys(extra).forEach(function(k){
+        if(k !== "role" && k !== "room" && k !== "nickname" && extra[k] !== undefined) id[k] = extra[k];
+      });
+    }
+    state.identity = id;
     try { localStorage.setItem(ID_KEY, JSON.stringify(state.identity)); } catch(e){}
     return state.identity;
   }
+  function answerName(id){ return id && id.sid ? (id.nickname + "（" + id.sid + "）") : (id ? id.nickname : ""); }
   function clearIdentity(){
     state.identity = null;
     try { localStorage.removeItem(ID_KEY); } catch(e){}
@@ -123,10 +133,14 @@
     if(opts.length < 2) return Promise.reject(new Error("至少需要两个选项"));
     var ai = parseInt(q.answer_index, 10);
     if(!(ai >= 0 && ai < opts.length)) ai = 0;
+    // 限时元数据随 options 末尾的 __meta 对象存储（现有表无 duration 列；学生端本就读 options 列）
+    var stored = opts.slice();
+    var dur = parseInt(q.duration, 10);
+    if(dur > 0){ dur = Math.max(5, Math.min(3600, dur)); stored.push({__meta: 1, duration: dur, deadline: Date.now() + dur * 1000}); }
     var payload = {
       room: roomOf(),
       stem: stem,
-      options: JSON.stringify(opts),
+      options: JSON.stringify(stored),
       answer_index: ai,
       explanation: trim(q.explanation || "").slice(0, 500),
       published: true,
@@ -163,7 +177,7 @@
     if(!qid || !(idx >= 0)) return Promise.reject(new Error("作答无效"));
     return ensureClient().then(function(c){
       return c.database.from("cf_answers").insert({
-        question_id: qid, room: roomOf(), display_name: state.identity.nickname, choice: idx
+        question_id: qid, room: roomOf(), display_name: answerName(state.identity), choice: idx
       }).select("id, question_id, choice, created_at");
     }).then(unwrap);
   }
@@ -176,6 +190,56 @@
         .order("id", {ascending:true})
         .limit(500);
     }).then(unwrap);
+  }
+
+  /* ---------------- 课程目录与跨房间读取（复用 cf_danmaku 作控制通道） ---------------- */
+  function fetchRoomDanmaku(room, sinceId, limit){
+    var n = parseInt(sinceId, 10) || 0;
+    var r = trim(room);
+    if(!r) return Promise.reject(new Error("缺少课堂号"));
+    return ensureClient().then(function(c){
+      return c.database.from("cf_danmaku")
+        .select("id, room, content, nickname, visible, created_at")
+        .eq("room", r)
+        .gt("id", n)
+        .order("id", {ascending:true})
+        .limit(Math.max(1, Math.min(parseInt(limit, 10) || 100, 100)));
+    }).then(unwrap);
+  }
+  function createCourse(course){
+    var grade = trim(course && course.grade), code = trim(course && course.course);
+    var name = trim(course && course.name), teacher = trim(course && course.teacher);
+    if(!grade || !code || !name || !teacher) return Promise.reject(new Error("课程信息不完整"));
+    var entry = {t:"course", id: grade + "/" + code, grade: grade, course: code, name: name, teacher: teacher, created_at: new Date().toISOString()};
+    var content = CTRL_PREFIX + JSON.stringify(entry);
+    return ensureClient().then(function(c){
+      return c.database.from("cf_danmaku").insert({room: CATALOG_ROOM, content: content, nickname: teacher, visible: true}).select("id, content");
+    }).then(unwrap);
+  }
+  function fetchCourses(){
+    var all = [], cursor = 0, guard = 0;
+    function step(){
+      return fetchRoomDanmaku(CATALOG_ROOM, cursor, 100).then(function(rows){
+        if(!rows || !rows.length) return all;
+        all = all.concat(rows);
+        cursor = rows[rows.length - 1].id;
+        if(rows.length < 100 || ++guard >= 10) return all;
+        return step();
+      });
+    }
+    return step().then(function(rows){
+      var seen = {}, out = [];
+      rows.forEach(function(r){
+        var content = String(r.content || "");
+        if(content.indexOf(CTRL_PREFIX) !== 0) return;
+        var p;
+        try { p = JSON.parse(content.slice(CTRL_PREFIX.length)); } catch(e){ return; }
+        if(!p || p.t !== "course" || !p.id || seen[p.id]) return;
+        seen[p.id] = true;
+        out.push({id: p.id, grade: p.grade, course: p.course, name: p.name, teacher: p.teacher, created_at: p.created_at || ""});
+      });
+      return out;
+    });
   }
 
   /* ---------------- 轮询调度 ---------------- */
@@ -210,6 +274,9 @@
     withdrawQuestion: withdrawQuestion,
     submitAnswer: submitAnswer,
     fetchAnswers: fetchAnswers,
+    fetchRoomDanmaku: fetchRoomDanmaku,
+    createCourse: createCourse,
+    fetchCourses: fetchCourses,
     poll: poll
   };
 })();
