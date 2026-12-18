@@ -58,7 +58,7 @@ index 544001f..ec43e74 100644
      run();
      timer = setInterval(run, ms || CFG.pollMs);
 diff --git a/classflow.js b/classflow.js
-index 9c28d43..a0df40f 100644
+index 9c28d43..bcebdcb 100644
 --- a/classflow.js
 +++ b/classflow.js
 @@ -7,12 +7,14 @@
@@ -651,9 +651,123 @@ index 9c28d43..a0df40f 100644
        '<p class="cf-sub">点击下方「上传到线上仓库」，用有写权限的 GitHub 令牌即可把 <code>选课名单.json</code> 直接提交到线上仓库；也可写入本地目录或下载后手动提交。</p></div>' +
        '<pre class="cf-json-preview">' + esc(json.slice(0, 1200)) + (json.length > 1200 ? "\n…" : "") + "</pre>";
      m.querySelector(".cf-modal-foot").innerHTML =
-@@ -894,41 +1187,141 @@
+@@ -859,76 +1152,243 @@
+   function hasCloud(){ return !!cloud(); }
+   function liveIdentity(){ return hasCloud() ? cloud().getIdentity() : null; }
+ 
++  function rosterStudents(){
++    var local = loadLocal();
++    if(local && Array.isArray(local.学生) && local.学生.length){ state.roster = local; return local.学生; }
++    return (state.roster && Array.isArray(state.roster.学生)) ? state.roster.学生 : [];
++  }
++  function findRosterStudent(sid){
++    var hit = null;
++    rosterStudents().forEach(function(s){ if(String(trim(s.学号)) === sid) hit = s; });
++    return hit;
++  }
+   function openLiveEntry(){
+     if(!hasCloud()){ toast("互动模块未加载", "warn"); return; }
+     var id = liveIdentity();
+     if(id){ openLivePanel(); return; }
++    var count = rosterStudents().length;
++    var hint = count ? ("名单共 " + count + " 人；输入学号后自动匹配姓名。") : "尚未导入选课名单：请先关闭本窗，点「名单」导入后再进入学生端。";
+     var body =
+-      '<p class="cf-sub">输入课堂号与昵称即可进入；同一课堂号内学生弹幕与答题实时汇聚到教师端（约 2 秒同步）。</p>' +
++      '<p class="cf-sub">输入课堂号与身份信息进入；同一课堂号内弹幕与答题实时汇聚（约 2 秒同步）。学生需使用已导入名单中的学号。</p>' +
+       '<label class="cf-field"><span>身份</span><select id="cfLiveRole">' +
+         '<option value="student">学生（发弹幕 / 答题）</option>' +
+         '<option value="teacher">教师（发布题目 / 管理弹幕）</option>' +
+       '</select></label>' +
+       '<label class="cf-field"><span>课堂号</span><input id="cfLiveRoom" type="text" maxlength="24" value="' + esc(cloud().config.defaultRoom) + '" placeholder="ISAD"></label>' +
+-      '<label class="cf-field"><span>昵称 / 姓名</span><input id="cfLiveName" type="text" maxlength="40" placeholder="例如：张三"></label>' +
++      '<div id="cfStudentGate">' +
++        '<label class="cf-field"><span>学号（需在选课名单中）</span><input id="cfLiveSid" type="text" inputmode="numeric" maxlength="12" autocomplete="off" placeholder="例如：2503408001"></label>' +
++        '<p class="cf-sub" id="cfStudentHint">' + esc(hint) + '</p>' +
++      '</div>' +
++      '<label class="cf-field"><span id="cfLiveNameLabel">姓名（按学号从名单匹配）</span><input id="cfLiveName" type="text" maxlength="40" readonly placeholder="输入学号后自动填入"></label>' +
+       '<div id="cfTeacherGate" hidden><label class="cf-field"><span>教师口令</span><input id="cfTeacherCode" type="password" autocomplete="off" placeholder="教师演示口令"></label>' +
+       '<p class="cf-sub">教师口令仅用于本机切换演示角色，不写入云端、不作安全鉴权。</p></div>';
+     var foot =
+       '<button type="button" class="cf-btn ghost" data-cf-modal="close">取消</button>' +
+       '<button type="button" class="cf-btn" data-cf-modal="liveEnter">进入课堂</button>';
+     openModal("进入课堂互动", body, foot);
+-    var role = byId("cfLiveRole");
+-    role.addEventListener("change", function(){ byId("cfTeacherGate").hidden = role.value !== "teacher"; });
+-  }
+-  function enterLive(){
+-    var role = byId("cfLiveRole").value;
+-    var room = byId("cfLiveRoom").value.trim();
+-    var name = byId("cfLiveName").value.trim();
+-    if(!name){ toast("请输入昵称", "warn"); return; }
+-    if(role === "teacher" && !cloud().checkTeacherCode(byId("cfTeacherCode").value)){
+-      toast("教师口令不正确", "warn"); return;
++    var role = byId("cfLiveRole"), sidInput = byId("cfLiveSid"), nameInput = byId("cfLiveName");
++    function setHint(){
++      var el = byId("cfStudentHint");
++      if(!el) return;
++      var n = rosterStudents().length;
++      el.textContent = n ? ("名单共 " + n + " 人；输入学号后自动匹配姓名。") : "尚未导入选课名单：请先关闭本窗，点「名单」导入后再进入学生端。";
++    }
++    function lookupSid(){
++      var hintEl = byId("cfStudentHint");
++      var sid = trim(sidInput.value);
++      if(!sid){ nameInput.value = ""; setHint(); return; }
++      if(!/^\d{8,12}$/.test(sid)){ nameInput.value = ""; if(hintEl) hintEl.textContent = "学号应为 8–12 位数字"; return; }
++      if(!rosterStudents().length){ nameInput.value = ""; if(hintEl) hintEl.textContent = "尚未导入选课名单：请先关闭本窗，点「名单」导入后再进入学生端。"; return; }
++      var hit = findRosterStudent(sid);
++      if(hit){ nameInput.value = trim(hit.姓名); if(hintEl) hintEl.textContent = "✓ 已匹配名单：" + sid + " " + trim(hit.姓名); }
++      else { nameInput.value = ""; if(hintEl) hintEl.textContent = "名单中未找到学号 " + sid; }
+     }
++    function syncRoleGate(){
++      var isTeacher = role.value === "teacher";
++      byId("cfTeacherGate").hidden = !isTeacher;
++      byId("cfStudentGate").hidden = isTeacher;
++      byId("cfLiveNameLabel").textContent = isTeacher ? "昵称 / 姓名" : "姓名（按学号从名单匹配）";
++      nameInput.readOnly = !isTeacher;
++      nameInput.placeholder = isTeacher ? "例如：老师" : "输入学号后自动填入";
++      if(!isTeacher) lookupSid();
++      else { nameInput.value = ""; }
++    }
++    role.addEventListener("change", syncRoleGate);
++    sidInput.addEventListener("input", lookupSid);
++    syncRoleGate();
++  }
++  function finishEnterLive(role, room, name){
+     cloud().setIdentity(role, room, name);
+     startLiveSync();
+     openLivePanel();
      toast("已进入课堂：" + (room || cloud().config.defaultRoom));
    }
++  function enterLive(){
++    var role = byId("cfLiveRole").value;
++    var room = byId("cfLiveRoom").value.trim();
++    var nameEl = byId("cfLiveName");
++    if(role === "teacher"){
++      var name = nameEl.value.trim();
++      if(!name){ toast("请输入昵称", "warn"); return; }
++      if(!cloud().checkTeacherCode(byId("cfTeacherCode").value)){
++        toast("教师口令不正确", "warn"); return;
++      }
++      finishEnterLive(role, room, name);
++      return;
++    }
++    var sid = trim(byId("cfLiveSid").value);
++    if(!/^\d{8,12}$/.test(sid)){ toast("请输入 8–12 位学号", "warn"); return; }
++    function checkAndEnter(){
++      var list = rosterStudents();
++      if(!list.length){ toast("请先导入选课名单后再进入学生端", "warn"); return; }
++      var hit = findRosterStudent(sid);
++      if(!hit){ toast("学号 " + sid + " 不在选课名单中", "warn"); return; }
++      var rosterName = trim(hit.姓名);
++      var typedName = trim(nameEl.value);
++      if(typedName && rosterName && typedName !== rosterName){ toast("姓名与名单中该学号不一致", "warn"); return; }
++      var nickname = rosterName || typedName;
++      if(!nickname){ toast("名单中该学号缺少姓名", "warn"); return; }
++      finishEnterLive("student", room, nickname);
++    }
++    if(rosterStudents().length){ checkAndEnter(); return; }
++    loadFromRepo(true).then(checkAndEnter, function(){ toast("请先导入选课名单后再进入学生端", "warn"); });
++  }
    function stopLiveSync(){
 +    state.live.startToken = (state.live.startToken || 0) + 1;
 +    state.live.seeding = false;
@@ -812,7 +926,7 @@ index 9c28d43..a0df40f 100644
            return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
              '<span class="cf-dm-text">' + esc(r.content) + "</span>" +
              (r.visible !== false ? '<button type="button" class="cf-dm-hide" data-hide="' + r.id + '">隐藏</button>' : '<span class="cf-dm-hidden">已隐藏</span>') +
-@@ -938,8 +1331,9 @@
+@@ -938,8 +1398,9 @@
      }
      var qbox = byId("cfLiveQuestionList");
      if(qbox){
@@ -824,7 +938,7 @@ index 9c28d43..a0df40f 100644
            var opts = parseOptions(r.options);
            return '<div class="cf-q-row"><b>#' + r.id + " " + esc(r.stem) + "</b>" +
              '<span class="cf-sub">' + opts.map(function(o, i){ return "ABCD"[i] + ". " + esc(o); }).join(" · ") + "</span>" +
-@@ -949,6 +1343,18 @@
+@@ -949,6 +1410,18 @@
        }).catch(function(){});
      }
    }
@@ -843,7 +957,7 @@ index 9c28d43..a0df40f 100644
    function parseOptions(raw){
      if(Array.isArray(raw)) return raw;
      try { var a = JSON.parse(raw || "[]"); return Array.isArray(a) ? a : []; } catch(e){ return []; }
-@@ -968,10 +1374,12 @@
+@@ -968,10 +1441,12 @@
        '<label class="cf-field"><span>选项（每行一个，A/B/C/D）</span><textarea id="cfQOpts" rows="4" placeholder="需求规格说明书&#10;项目计划&#10;测试报告&#10;用户手册"></textarea></label>' +
        '<label class="cf-field"><span>正确答案</span><select id="cfQAnswer"><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option></select></label>' +
        '<button type="button" class="cf-btn" data-cf-modal="livePublish">发布题目</button>' +
@@ -856,7 +970,7 @@ index 9c28d43..a0df40f 100644
      refreshTeacherList();
      var mb = state.modal.querySelector(".cf-modal-body");
      mb.addEventListener("click", function(e){
-@@ -985,19 +1393,79 @@
+@@ -985,19 +1460,79 @@
        if(t.matches && t.matches("[data-stats]")) showStats(t.getAttribute("data-stats"));
      });
    }
@@ -946,7 +1060,7 @@ index 9c28d43..a0df40f 100644
      }).catch(function(err){ toast(err.message, "warn"); });
    }
    function openStudentPanel(id){
-@@ -1006,9 +1474,14 @@
+@@ -1006,9 +1541,14 @@
        ' <button type="button" class="cf-btn ghost" data-cf-modal="liveSwitch">切换身份</button></div>' +
        '<label class="cf-field"><span>发送弹幕到教师端</span><input id="cfLiveDmText" type="text" maxlength="200" placeholder="输入弹幕，回车发送"></label>' +
        '<button type="button" class="cf-btn" data-cf-modal="liveSend">发送弹幕</button>' +
@@ -961,7 +1075,7 @@ index 9c28d43..a0df40f 100644
      var f = byId("cfLiveDmText");
      f.addEventListener("keydown", function(e){ if(e.key === "Enter"){ e.preventDefault(); sendLive(); } });
    }
-@@ -1016,7 +1489,17 @@
+@@ -1016,7 +1556,17 @@
      var f = byId("cfLiveDmText");
      if(!f || !f.value.trim()){ toast("请输入弹幕内容", "warn"); return; }
      var text = f.value.trim();
@@ -980,7 +1094,7 @@ index 9c28d43..a0df40f 100644
    }
    function showIncomingQuestion(q){
      var box = byId("cfLiveQuestion");
-@@ -1042,20 +1525,211 @@
+@@ -1042,20 +1592,211 @@
      };
    }
  
@@ -1199,7 +1313,7 @@ index 9c28d43..a0df40f 100644
      var layer = byId("cfDanmaku");
      if(!layer){
        layer = document.createElement("div");
-@@ -1065,41 +1739,166 @@
+@@ -1065,41 +1806,166 @@
        layer.setAttribute("aria-hidden", "true");
        document.body.appendChild(layer);
      }
@@ -1389,7 +1503,7 @@ index 9c28d43..a0df40f 100644
    }
  
    /* ---------------- 练习入口 ---------------- */
-@@ -1129,7 +1928,7 @@
+@@ -1129,7 +1995,7 @@
      else loadFromRepo(true).catch(function(){});
      initDock();
      if(cloud() && cloud().getIdentity()){
@@ -1398,7 +1512,7 @@ index 9c28d43..a0df40f 100644
      }
    });
  
-@@ -1137,6 +1936,14 @@
+@@ -1137,6 +2003,14 @@
    window.ClassFlow = {
      parseText: parseRosterText,
      guessMapping: guessMapping,
@@ -1414,7 +1528,7 @@ index 9c28d43..a0df40f 100644
      getRoster: function(){ return state.roster; }
    };
 diff --git a/style.css b/style.css
-index eaf681d..6f43a66 100644
+index eaf681d..b52f878 100644
 --- a/style.css
 +++ b/style.css
 @@ -447,6 +447,21 @@ body.cf-lock{overflow:hidden}
@@ -1465,15 +1579,16 @@ index eaf681d..6f43a66 100644
  @keyframes cfDanmakuMove{from{transform:translateX(0)}to{transform:translateX(calc(-100vw - 100%))}}
  .cf-practice-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
  .cf-practice-card{display:block;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:linear-gradient(180deg,#fff,#f7fbfc);color:var(--dark);font-size:13px;line-height:1.5;transition:transform .15s,border-color .15s}
-@@ -509,6 +542,7 @@ body.cf-lock{overflow:hidden}
+@@ -509,6 +542,8 @@ body.cf-lock{overflow:hidden}
  .cf-dm-text{flex:1;word-break:break-word}
  .cf-dm-hide{border:1px solid var(--line);background:#fff;border-radius:5px;color:#8a3b31;cursor:pointer;font-size:11px;padding:2px 7px}
  .cf-dm-hidden{color:var(--mute);font-size:11px}
 +.cf-dm-mine{border-left:3px solid #e0a800;background:rgba(255,224,102,.14)}
++.cf-field input[readonly]{background:#f3f7f9;color:#5b6e78}
  .cf-q-row{display:flex;flex-direction:column;gap:5px;padding:9px 10px;border-bottom:1px solid var(--line);font-size:12.5px}
  .cf-q-row:last-child{border-bottom:0}
  .cf-q-row .cf-btn{align-self:flex-start;padding:2px 8px;font-size:11px}
-@@ -517,4 +551,4 @@ body.cf-lock{overflow:hidden}
+@@ -517,4 +552,4 @@ body.cf-lock{overflow:hidden}
  .cf-q-opt{display:block;width:100%;text-align:left;margin:5px 0;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
  .cf-q-opt:hover{border-color:var(--teal);background:#f2faf8}
  .cf-q-opt.picked{border-color:var(--teal);background:#e7f4f0;font-weight:700}

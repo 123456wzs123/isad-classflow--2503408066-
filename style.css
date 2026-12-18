@@ -543,6 +543,7 @@ body.cf-lock{overflow:hidden}
 .cf-dm-hide{border:1px solid var(--line);background:#fff;border-radius:5px;color:#8a3b31;cursor:pointer;font-size:11px;padding:2px 7px}
 .cf-dm-hidden{color:var(--mute);font-size:11px}
 .cf-dm-mine{border-left:3px solid #e0a800;background:rgba(255,224,102,.14)}
+.cf-field input[readonly]{background:#f3f7f9;color:#5b6e78}
 .cf-q-row{display:flex;flex-direction:column;gap:5px;padding:9px 10px;border-bottom:1px solid var(--line);font-size:12.5px}
 .cf-q-row:last-child{border-bottom:0}
 .cf-q-row .cf-btn{align-self:flex-start;padding:2px 8px;font-size:11px}

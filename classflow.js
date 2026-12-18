@@ -1152,39 +1152,106 @@
   function hasCloud(){ return !!cloud(); }
   function liveIdentity(){ return hasCloud() ? cloud().getIdentity() : null; }
 
+  function rosterStudents(){
+    var local = loadLocal();
+    if(local && Array.isArray(local.学生) && local.学生.length){ state.roster = local; return local.学生; }
+    return (state.roster && Array.isArray(state.roster.学生)) ? state.roster.学生 : [];
+  }
+  function findRosterStudent(sid){
+    var hit = null;
+    rosterStudents().forEach(function(s){ if(String(trim(s.学号)) === sid) hit = s; });
+    return hit;
+  }
   function openLiveEntry(){
     if(!hasCloud()){ toast("互动模块未加载", "warn"); return; }
     var id = liveIdentity();
     if(id){ openLivePanel(); return; }
+    var count = rosterStudents().length;
+    var hint = count ? ("名单共 " + count + " 人；输入学号后自动匹配姓名。") : "尚未导入选课名单：请先关闭本窗，点「名单」导入后再进入学生端。";
     var body =
-      '<p class="cf-sub">输入课堂号与昵称即可进入；同一课堂号内学生弹幕与答题实时汇聚到教师端（约 2 秒同步）。</p>' +
+      '<p class="cf-sub">输入课堂号与身份信息进入；同一课堂号内弹幕与答题实时汇聚（约 2 秒同步）。学生需使用已导入名单中的学号。</p>' +
       '<label class="cf-field"><span>身份</span><select id="cfLiveRole">' +
         '<option value="student">学生（发弹幕 / 答题）</option>' +
         '<option value="teacher">教师（发布题目 / 管理弹幕）</option>' +
       '</select></label>' +
       '<label class="cf-field"><span>课堂号</span><input id="cfLiveRoom" type="text" maxlength="24" value="' + esc(cloud().config.defaultRoom) + '" placeholder="ISAD"></label>' +
-      '<label class="cf-field"><span>昵称 / 姓名</span><input id="cfLiveName" type="text" maxlength="40" placeholder="例如：张三"></label>' +
+      '<div id="cfStudentGate">' +
+        '<label class="cf-field"><span>学号（需在选课名单中）</span><input id="cfLiveSid" type="text" inputmode="numeric" maxlength="12" autocomplete="off" placeholder="例如：2503408001"></label>' +
+        '<p class="cf-sub" id="cfStudentHint">' + esc(hint) + '</p>' +
+      '</div>' +
+      '<label class="cf-field"><span id="cfLiveNameLabel">姓名（按学号从名单匹配）</span><input id="cfLiveName" type="text" maxlength="40" readonly placeholder="输入学号后自动填入"></label>' +
       '<div id="cfTeacherGate" hidden><label class="cf-field"><span>教师口令</span><input id="cfTeacherCode" type="password" autocomplete="off" placeholder="教师演示口令"></label>' +
       '<p class="cf-sub">教师口令仅用于本机切换演示角色，不写入云端、不作安全鉴权。</p></div>';
     var foot =
       '<button type="button" class="cf-btn ghost" data-cf-modal="close">取消</button>' +
       '<button type="button" class="cf-btn" data-cf-modal="liveEnter">进入课堂</button>';
     openModal("进入课堂互动", body, foot);
-    var role = byId("cfLiveRole");
-    role.addEventListener("change", function(){ byId("cfTeacherGate").hidden = role.value !== "teacher"; });
-  }
-  function enterLive(){
-    var role = byId("cfLiveRole").value;
-    var room = byId("cfLiveRoom").value.trim();
-    var name = byId("cfLiveName").value.trim();
-    if(!name){ toast("请输入昵称", "warn"); return; }
-    if(role === "teacher" && !cloud().checkTeacherCode(byId("cfTeacherCode").value)){
-      toast("教师口令不正确", "warn"); return;
+    var role = byId("cfLiveRole"), sidInput = byId("cfLiveSid"), nameInput = byId("cfLiveName");
+    function setHint(){
+      var el = byId("cfStudentHint");
+      if(!el) return;
+      var n = rosterStudents().length;
+      el.textContent = n ? ("名单共 " + n + " 人；输入学号后自动匹配姓名。") : "尚未导入选课名单：请先关闭本窗，点「名单」导入后再进入学生端。";
     }
+    function lookupSid(){
+      var hintEl = byId("cfStudentHint");
+      var sid = trim(sidInput.value);
+      if(!sid){ nameInput.value = ""; setHint(); return; }
+      if(!/^\d{8,12}$/.test(sid)){ nameInput.value = ""; if(hintEl) hintEl.textContent = "学号应为 8–12 位数字"; return; }
+      if(!rosterStudents().length){ nameInput.value = ""; if(hintEl) hintEl.textContent = "尚未导入选课名单：请先关闭本窗，点「名单」导入后再进入学生端。"; return; }
+      var hit = findRosterStudent(sid);
+      if(hit){ nameInput.value = trim(hit.姓名); if(hintEl) hintEl.textContent = "✓ 已匹配名单：" + sid + " " + trim(hit.姓名); }
+      else { nameInput.value = ""; if(hintEl) hintEl.textContent = "名单中未找到学号 " + sid; }
+    }
+    function syncRoleGate(){
+      var isTeacher = role.value === "teacher";
+      byId("cfTeacherGate").hidden = !isTeacher;
+      byId("cfStudentGate").hidden = isTeacher;
+      byId("cfLiveNameLabel").textContent = isTeacher ? "昵称 / 姓名" : "姓名（按学号从名单匹配）";
+      nameInput.readOnly = !isTeacher;
+      nameInput.placeholder = isTeacher ? "例如：老师" : "输入学号后自动填入";
+      if(!isTeacher) lookupSid();
+      else { nameInput.value = ""; }
+    }
+    role.addEventListener("change", syncRoleGate);
+    sidInput.addEventListener("input", lookupSid);
+    syncRoleGate();
+  }
+  function finishEnterLive(role, room, name){
     cloud().setIdentity(role, room, name);
     startLiveSync();
     openLivePanel();
     toast("已进入课堂：" + (room || cloud().config.defaultRoom));
+  }
+  function enterLive(){
+    var role = byId("cfLiveRole").value;
+    var room = byId("cfLiveRoom").value.trim();
+    var nameEl = byId("cfLiveName");
+    if(role === "teacher"){
+      var name = nameEl.value.trim();
+      if(!name){ toast("请输入昵称", "warn"); return; }
+      if(!cloud().checkTeacherCode(byId("cfTeacherCode").value)){
+        toast("教师口令不正确", "warn"); return;
+      }
+      finishEnterLive(role, room, name);
+      return;
+    }
+    var sid = trim(byId("cfLiveSid").value);
+    if(!/^\d{8,12}$/.test(sid)){ toast("请输入 8–12 位学号", "warn"); return; }
+    function checkAndEnter(){
+      var list = rosterStudents();
+      if(!list.length){ toast("请先导入选课名单后再进入学生端", "warn"); return; }
+      var hit = findRosterStudent(sid);
+      if(!hit){ toast("学号 " + sid + " 不在选课名单中", "warn"); return; }
+      var rosterName = trim(hit.姓名);
+      var typedName = trim(nameEl.value);
+      if(typedName && rosterName && typedName !== rosterName){ toast("姓名与名单中该学号不一致", "warn"); return; }
+      var nickname = rosterName || typedName;
+      if(!nickname){ toast("名单中该学号缺少姓名", "warn"); return; }
+      finishEnterLive("student", room, nickname);
+    }
+    if(rosterStudents().length){ checkAndEnter(); return; }
+    loadFromRepo(true).then(checkAndEnter, function(){ toast("请先导入选课名单后再进入学生端", "warn"); });
   }
   function stopLiveSync(){
     state.live.startToken = (state.live.startToken || 0) + 1;
