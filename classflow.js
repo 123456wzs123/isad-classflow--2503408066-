@@ -27,6 +27,7 @@
   ];
   var DMPREFS_KEY = "isad_classflow_danmaku_prefs_v1";
   var DM_SIZES = {sm:"15px", md:"19px", lg:"25px"};
+  var DM_SIZE_KEYS = ["sm", "md", "lg"];
   var DM_COLORS = ["#ffffff", "#ffe066", "#7ef0ff", "#ff9ec7", "#b6f2a8"];
   var DM_LANES = [8, 20, 32, 44, 56, 68, 80];
 
@@ -1614,11 +1615,18 @@
   /* ---------------- 弹幕 ---------------- */
   function danmakuPrefs(){
     if(state.danmakuPrefs) return state.danmakuPrefs;
-    var p = {size:"md", color:"#ffffff"};
+    var p = {ownSize:"md", otherSize:"md", color:"#ffffff"};
     try {
       var raw = JSON.parse(localStorage.getItem(DMPREFS_KEY) || "null");
-      if(raw && Object.prototype.hasOwnProperty.call(DM_SIZES, raw.size)) p.size = raw.size;
-      if(raw && DM_COLORS.indexOf(raw.color) > -1) p.color = raw.color;
+      if(raw && typeof raw === "object"){
+        var legacy = Object.prototype.hasOwnProperty.call(DM_SIZES, raw.size) ? raw.size : null;
+        var own = Object.prototype.hasOwnProperty.call(DM_SIZES, raw.ownSize) ? raw.ownSize : legacy;
+        var other = Object.prototype.hasOwnProperty.call(DM_SIZES, raw.otherSize) ? raw.otherSize : legacy;
+        if(own) p.ownSize = own;
+        if(other) p.otherSize = other;
+        if(DM_COLORS.indexOf(raw.color) > -1) p.color = raw.color;
+        if(DM_SIZE_KEYS.indexOf(p.ownSize) < DM_SIZE_KEYS.indexOf(p.otherSize)) p.ownSize = p.otherSize;
+      }
     } catch(e){}
     state.danmakuPrefs = p;
     return p;
@@ -1627,8 +1635,9 @@
     var p = danmakuPrefs(), layer = byId("cfDanmaku");
     if(!layer) return;
     Array.prototype.forEach.call(layer.querySelectorAll(".cf-danmaku-item"), function(el){
-      el.style.fontSize = DM_SIZES[p.size];
-      if(!el.classList.contains("cf-dm-own")) el.style.color = p.color;
+      var own = el.classList.contains("cf-dm-own");
+      el.style.fontSize = DM_SIZES[own ? p.ownSize : p.otherSize];
+      if(!own) el.style.color = p.color;
     });
   }
   function saveDanmakuPrefs(p){
@@ -1651,7 +1660,7 @@
     var item = document.createElement("span");
     item.className = "cf-danmaku-item" + (kind === "own" ? " cf-dm-own" : "");
     item.style.top = DM_LANES[lane] + "%";
-    item.style.fontSize = DM_SIZES[p.size];
+    item.style.fontSize = DM_SIZES[kind === "own" ? p.ownSize : p.otherSize];
     item.style.animationDuration = "12s";
     if(kind === "own"){
       var badge = document.createElement("i");
@@ -1692,6 +1701,17 @@
     f.value = "";
     f.focus();
   }
+  function syncDanmakuSizeSelects(){
+    var p = danmakuPrefs();
+    var own = byId("cfDmpOwnSize"), other = byId("cfDmpOtherSize");
+    if(!own || !other) return;
+    own.value = p.ownSize;
+    other.value = p.otherSize;
+    var oi = DM_SIZE_KEYS.indexOf(p.ownSize), ti = DM_SIZE_KEYS.indexOf(p.otherSize);
+    Array.prototype.forEach.call(own.options, function(o){
+      o.disabled = DM_SIZE_KEYS.indexOf(o.value) < ti;
+    });
+  }
   function syncDanmakuColorButtons(){
     var box = byId("cfDmpColors");
     if(!box) return;
@@ -1714,9 +1734,14 @@
         '<div class="cf-dmp-row"><input id="cfDanmakuText" type="text" maxlength="60" placeholder="说点什么…" aria-label="弹幕内容">' +
           '<button type="button" class="cf-btn cf-dmp-send" data-dmp="send">发送</button></div>' +
         '<div class="cf-dmp-opts">' +
-          '<label class="cf-dmp-size">字号 <select id="cfDmpSize" aria-label="弹幕字号">' +
+          '<label class="cf-dmp-size">我的字号 <select id="cfDmpOwnSize" aria-label="我的弹幕字号">' +
             '<option value="sm">小</option><option value="md">中</option><option value="lg">大</option></select></label>' +
-          '<div class="cf-dmp-colors" id="cfDmpColors" aria-label="弹幕颜色">' +
+          '<label class="cf-dmp-size">其他字号 <select id="cfDmpOtherSize" aria-label="其他弹幕字号">' +
+            '<option value="sm">小</option><option value="md">中</option><option value="lg">大</option></select></label>' +
+        "</div>" +
+        '<div class="cf-dmp-opts">' +
+          '<span>其他弹幕颜色</span>' +
+          '<div class="cf-dmp-colors" id="cfDmpColors" aria-label="其他弹幕颜色">' +
             DM_COLORS.map(function(c){ return '<button type="button" class="cf-dmp-color" data-color="' + c + '" style="background:' + c + '" aria-label="颜色 ' + c + '"></button>'; }).join("") +
           "</div></div>" +
         '<div class="cf-dmp-foot"><span>仅本机显示；我的弹幕带「我」标识</span>' +
@@ -1735,10 +1760,19 @@
         if(e.key === "Enter"){ e.preventDefault(); sendLocalDanmaku(); }
         else if(e.key === "Escape"){ closeDanmakuPanel(); }
       });
-      p.querySelector("#cfDmpSize").addEventListener("change", function(){
+      p.querySelector("#cfDmpOwnSize").addEventListener("change", function(){
         var q = danmakuPrefs();
-        q.size = this.value;
+        q.ownSize = this.value;
+        if(DM_SIZE_KEYS.indexOf(q.ownSize) < DM_SIZE_KEYS.indexOf(q.otherSize)) q.ownSize = q.otherSize;
         saveDanmakuPrefs(q);
+        syncDanmakuSizeSelects();
+      });
+      p.querySelector("#cfDmpOtherSize").addEventListener("change", function(){
+        var q = danmakuPrefs();
+        q.otherSize = this.value;
+        if(DM_SIZE_KEYS.indexOf(q.ownSize) < DM_SIZE_KEYS.indexOf(q.otherSize)) q.ownSize = q.otherSize;
+        saveDanmakuPrefs(q);
+        syncDanmakuSizeSelects();
       });
       p.querySelector("#cfDmpColors").addEventListener("click", function(e){
         var b = e.target.closest ? e.target.closest("[data-color]") : null;
@@ -1750,8 +1784,7 @@
       });
     }
     p.hidden = false;
-    var sel = p.querySelector("#cfDmpSize");
-    if(sel) sel.value = danmakuPrefs().size;
+    syncDanmakuSizeSelects();
     syncDanmakuColorButtons();
     var f = p.querySelector("#cfDanmakuText");
     if(f) f.focus();
