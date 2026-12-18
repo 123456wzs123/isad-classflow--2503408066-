@@ -45,6 +45,8 @@
 </div>
 <script>
 (function () {
+  // shortcut: 演示口令与 classflow-cloud.js 的 CFG.teacherCode 各自独立，改一处需同步另一处
+  var DEMO_TEACHER_CODE = 'isad-teacher-2026';
   var frame = document.getElementById('app');
   frame.addEventListener('load', function inject() {
     var w = frame.contentWindow;
@@ -58,7 +60,7 @@
     function cloneRoom() { return identity ? identity.room : 'T1'; }
 
     var mock = {
-      config: { defaultRoom: 'ISAD', teacherCode: 'isad-teacher-2026', pollMs: 2000 },
+      config: { defaultRoom: 'ISAD', teacherCode: DEMO_TEACHER_CODE, pollMs: 2000 },
       ready: function () { return Promise.resolve(true); },
       getIdentity: function () { return identity; },
       setIdentity: function (role, room, nick) {
@@ -66,7 +68,7 @@
         return identity;
       },
       clearIdentity: function () { identity = null; },
-      checkTeacherCode: function (code) { return String(code || '').trim() === 'isad-teacher-2026'; },
+      checkTeacherCode: function (code) { return String(code || '').trim() === DEMO_TEACHER_CODE; },
       sendDanmaku: function (text) {
         var row = { id: ++seq.dm, room: cloneRoom(), content: text, nickname: identity.nickname, visible: true, created_at: new Date().toISOString() };
         tables.dm.push(row);
@@ -154,7 +156,7 @@
       if (role) { role.value = 'teacher'; role.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); }
       d.getElementById('cfLiveRoom').value = 'T1';
       d.getElementById('cfLiveName').value = '老师';
-      code.value = 'isad-teacher-2026';
+      code.value = DEMO_TEACHER_CODE;
       say('已填入教师身份与口令，点「进入课堂」即可');
     };
     document.getElementById('offline').onclick = function () { failing = true; say('已模拟网络中断，约 6 秒后教师端出现降级提示。'); };
