@@ -216,6 +216,15 @@
       return c.database.from("cf_danmaku").insert({room: CATALOG_ROOM, content: content, nickname: teacher, visible: true}).select("id, content");
     }).then(unwrap);
   }
+  function finishCourse(course){
+    var grade = trim(course && course.grade), code = trim(course && course.course);
+    if(!grade || !code) return Promise.reject(new Error("课程信息不完整"));
+    var id = grade + "/" + code;
+    var content = CTRL_PREFIX + JSON.stringify({t:"courseEnded", id: id, ended_at: new Date().toISOString()});
+    return ensureClient().then(function(c){
+      return c.database.from("cf_danmaku").insert({room: CATALOG_ROOM, content: content, nickname: trim((course && course.teacher) || "teacher"), visible: true}).select("id");
+    }).then(unwrap);
+  }
   function fetchCourses(){
     var all = [], cursor = 0, guard = 0;
     function step(){
@@ -228,16 +237,19 @@
       });
     }
     return step().then(function(rows){
-      var seen = {}, out = [];
+      var seen = {}, ended = {}, out = [];
       rows.forEach(function(r){
         var content = String(r.content || "");
         if(content.indexOf(CTRL_PREFIX) !== 0) return;
         var p;
         try { p = JSON.parse(content.slice(CTRL_PREFIX.length)); } catch(e){ return; }
-        if(!p || p.t !== "course" || !p.id || seen[p.id]) return;
+        if(!p || !p.id) return;
+        if(p.t === "courseEnded"){ ended[p.id] = true; return; }
+        if(p.t !== "course" || seen[p.id]) return;
         seen[p.id] = true;
         out.push({id: p.id, grade: p.grade, course: p.course, name: p.name, teacher: p.teacher, created_at: p.created_at || ""});
       });
+      out.forEach(function(c){ c.ended = !!ended[c.id]; });
       return out;
     });
   }
@@ -276,6 +288,7 @@
     fetchAnswers: fetchAnswers,
     fetchRoomDanmaku: fetchRoomDanmaku,
     createCourse: createCourse,
+    finishCourse: finishCourse,
     fetchCourses: fetchCourses,
     poll: poll
   };

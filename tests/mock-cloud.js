@@ -167,8 +167,17 @@ function createMockCloud(opts) {
         return [clone(row)];
       });
     },
+    finishCourse: function (course) {
+      return gate("finishCourse").then(function () {
+        var id = trim(course.grade) + "/" + trim(course.course);
+        tables.courses.forEach(function (c) { if (c.id === id) c.ended = true; });
+        var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify({ t: "courseEnded", id: id }), nickname: trim(course.teacher || "teacher"), visible: true, created_at: now() };
+        tables.danmaku.push(row);
+        return [clone(row)];
+      });
+    },
     fetchCourses: function () {
-      return gate("fetchCourses").then(function () { return tables.courses.map(clone); });
+      return gate("fetchCourses").then(function () { return tables.courses.map(function (c) { var x = clone(c); if (x.ended === undefined) x.ended = false; return x; }); });
     },
 
     // ---- 轮询（与云端同签名）----

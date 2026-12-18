@@ -524,6 +524,16 @@ function loadClassFlowCloud() {
     eq(rejected, true);
   });
 
+  await test("mock：结束课程后目录标记 ended", async () => {
+    const c = createMockCloud();
+    await c.createCourse({ grade: "G1", course: "C1", name: "课程", teacher: "某老师" });
+    let list = await c.fetchCourses();
+    eq(list[0].ended, false);
+    await c.finishCourse({ grade: "G1", course: "C1", teacher: "某老师" });
+    list = await c.fetchCourses();
+    eq(list[0].ended, true);
+  });
+
   await test("mock：故障注入可模拟网络失败", async () => {
     const c = createMockCloud();
     c.setIdentity("student", "T1", "小明");

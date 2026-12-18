@@ -192,6 +192,11 @@
   - 改动：主轴从「本地 mock 演示」改为「方案 A 真实云端多设备课堂（`python tools\cloud-proxy.py 8080`，教师电脑+学生手机/电脑同局域网）+ 方案 B 本地 mock 兜底」；补 15 分钟真实多设备检查清单（IP/防火墙/AP 隔离/热点备用）、5 分钟真实演示路线（建课→导入 8 行→学生错学号被拒→名单学号进入/锁定→在线 2 人→弹幕互通→签到→限时题/未作答→结束考勤下载→归档）、mock 压缩路线、真实/模拟数据表、预设问答（CORS、真实云端、安全边界、到期判定）、应急（AP 隔离/热点/端口占用/切换 mock）与验证记录模板
   - 原因：项目已完善为可直接使用的课堂工具，演示应从「原型 mock」改为展示真实多设备可用性，同时保留不依赖网络的兜底
 
+- **结束课程退出 / 强制学生退课 / 单教师单课程（2026-12-18）**
+  - 文件：`classflow.js`（`activeCourses()` 过滤已结束课程；教师入口校验已结束课程不可再进、同一教师姓名存在其他进行中课程时拒绝；学生入口拒绝 ended；`endCourse` 生成考勤后写 `courseEnded` 目录标记、广播 `ended`、清除教师身份/解锁/停同步，仅保留考勤弹窗（下载/返回入口）；`forceLeave()` 统一退出并用于学生端与历史 `ended` 回放；`handleControlRow`/`hydrateControls` 收到 ended 即强制退出；`wireFoot` 增加 `exitToEntry`）、`classflow-cloud.js`（`finishCourse` 写 `courseEnded`；`fetchCourses` 解析 ended 标记）、`html教材/演示模式.html`（mock `finishCourse`、courses 行 `ended`、跨标签 `courseEnded` 广播）、`tests/mock-cloud.js`、`tests/run-tests.js`（新增 mock 结束课程用例，共 43/43）、`README`/`02`/`04`/`05`/`06`/`07`/`09`
+  - 原因：用户指出结束课程后教师应立刻退出、学生应被逐出、一位教师不能同时教两门课
+  - 验证：`node --check` 通过；`npm test` 43/43；Chromium 演示模式实测——同一教师名再建 C02 被拒（提示已有进行中 C01）；结束 C01 后教师身份 null、考勤弹窗标题「已退出教师端」；学生弹窗关闭、提示被退出、身份 null、重开入口年级/课程「暂无」；再进 C01 提示已结束；返回入口后建 C02 成功。
+
 ## 格式示例（后续照此追加）
 
 ```

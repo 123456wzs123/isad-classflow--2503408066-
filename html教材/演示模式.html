@@ -100,6 +100,9 @@
           });
         } else if (m.type === 'insert') mergeRow(m.table, m.row);
         else if (m.type === 'update') applyPatch(m.table, m.id, m.patch);
+        else if (m.type === 'courseEnded') {
+          tables.courses.forEach(function (c) { if (c.id === m.id) c.ended = true; });
+        }
       };
       emit({ type: 'hello' });
     }
@@ -177,13 +180,22 @@
       },
       createCourse: function (course) {
         var entry = { id: String(course.grade).trim() + '/' + String(course.course).trim(), grade: String(course.grade).trim(), course: String(course.course).trim(), name: String(course.name).trim(), teacher: String(course.teacher).trim(), created_at: new Date().toISOString() };
+        entry.ended = false;
         if (!tables.courses.some(function (c) { return c.id === entry.id; })) {
           tables.courses.push(entry);
           emit({ type: 'insert', table: 'courses', row: entry });
         }
         return Promise.resolve([clone(entry)]);
       },
-      fetchCourses: function () { return Promise.resolve(clone(tables.courses)); },
+      finishCourse: function (course) {
+        var id = String(course.grade).trim() + '/' + String(course.course).trim();
+        tables.courses.forEach(function (c) { if (c.id === id) c.ended = true; });
+        emit({ type: 'courseEnded', id: id });
+        return Promise.resolve([clone({ id: id, ended: true })]);
+      },
+      fetchCourses: function () {
+        return Promise.resolve((tables.courses || []).map(function (c) { var x = clone(c); if (x.ended === undefined) x.ended = false; return x; }));
+      },
       poll: function (task, ms, onError) {
         var timer = null, stopped = false, busy = false;
         function run() {
