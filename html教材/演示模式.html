@@ -40,7 +40,7 @@
 <div class="demo-badge">演示模式：本地 mock，不写生产云端 / 仓库</div>
 <div class="demo-panel" id="demoPanel">
   <div class="demo-head"><h4>演示助手</h4><button type="button" id="demoFold" class="demo-fold" aria-expanded="true" aria-controls="demoPanel">收起</button></div>
-  <p>仅用于现场演示，数据保存在本页内存。</p>
+  <p>仅用于现场演示：数据在本浏览器的多个标签页/窗口间共享（BroadcastChannel）；跨设备多人请打开在线正常页连接云端。</p>
   <button type="button" id="seedAnswers">模拟 4 份学生作答</button>
   <button type="button" id="fillTeacher">填入教师口令</button>
   <button type="button" id="offline">模拟网络中断</button>
@@ -63,6 +63,37 @@
     var failing = false;
     function clone(x) { return JSON.parse(JSON.stringify(x)); }
     function cloneRoom() { return identity ? identity.room : 'T1'; }
+    var TAB_ID = 'tab-' + Math.random().toString(36).slice(2, 10);
+    var channel = null;
+    try { channel = new BroadcastChannel('isad-classflow-demo-cloud-v1'); } catch (e) {}
+    function sortTable(t) { tables[t].sort(function (a, b) { return Number(a.id) - Number(b.id); }); }
+    function maxId(t) { return tables[t].reduce(function (m, r) { return Math.max(m, Number(r.id) || 0); }, 0); }
+    // shortcut: 多标签同时写入时序号可能相同，演示场景（单教师+少量学生）足够；跨设备请用真实云端
+    function nextId(t) { seq[t] = Math.max(seq[t] || 0, maxId(t)) + 1; return seq[t]; }
+    function emit(msg) { if (channel) { msg.src = TAB_ID; try { channel.postMessage(msg); } catch (e) {} } }
+    function mergeRow(t, row) {
+      if (!row || !tables[t]) return;
+      if (!tables[t].some(function (r) { return r.id === row.id; })) tables[t].push(clone(row));
+      seq[t] = Math.max(seq[t] || 0, Number(row.id) || 0);
+      sortTable(t);
+    }
+    function applyPatch(t, id, patch) {
+      (tables[t] || []).forEach(function (r) { if (r.id === Number(id)) Object.assign(r, patch || {}); });
+    }
+    if (channel) {
+      channel.onmessage = function (ev) {
+        var m = ev.data || {};
+        if (!m || m.src === TAB_ID) return;
+        if (m.type === 'hello') emit({ type: 'snapshot', tables: clone(tables) });
+        else if (m.type === 'snapshot') {
+          ['dm', 'qs', 'ans'].forEach(function (t) {
+            ((m.tables || {})[t] || []).forEach(function (r) { mergeRow(t, r); });
+          });
+        } else if (m.type === 'insert') mergeRow(m.table, m.row);
+        else if (m.type === 'update') applyPatch(m.table, m.id, m.patch);
+      };
+      emit({ type: 'hello' });
+    }
 
     var mock = {
       config: { defaultRoom: 'ISAD', teacherCode: DEMO_TEACHER_CODE, pollMs: 2000 },
@@ -75,8 +106,9 @@
       clearIdentity: function () { identity = null; },
       checkTeacherCode: function (code) { return String(code || '').trim() === DEMO_TEACHER_CODE; },
       sendDanmaku: function (text) {
-        var row = { id: ++seq.dm, room: cloneRoom(), content: text, nickname: identity.nickname, visible: true, created_at: new Date().toISOString() };
+        var row = { id: nextId('dm'), room: cloneRoom(), content: text, nickname: identity.nickname, visible: true, created_at: new Date().toISOString() };
         tables.dm.push(row);
+        emit({ type: 'insert', table: 'dm', row: row });
         return Promise.resolve([clone(row)]);
       },
       fetchDanmaku: function (since, limit) {
@@ -85,13 +117,15 @@
         return Promise.resolve(tables.dm.filter(function (r) { return r.room === cloneRoom() && r.id > n; }).slice(0, limit || 50));
       },
       hideDanmaku: function (id) {
-        tables.dm.forEach(function (r) { if (r.id === Number(id)) r.visible = false; });
+        applyPatch('dm', id, { visible: false });
+        emit({ type: 'update', table: 'dm', id: Number(id), patch: { visible: false } });
         return Promise.resolve([]);
       },
       publishQuestion: function (q) {
         if (!identity || identity.role !== 'teacher') return Promise.reject(new Error('仅教师可发布题目'));
-        var row = { id: ++seq.qs, room: cloneRoom(), stem: q.stem, options: JSON.stringify(q.options), published: true, created_at: new Date().toISOString() };
+        var row = { id: nextId('qs'), room: cloneRoom(), stem: q.stem, options: JSON.stringify(q.options), published: true, created_at: new Date().toISOString() };
         tables.qs.push(row);
+        emit({ type: 'insert', table: 'qs', row: row });
         return Promise.resolve([clone(row)]);
       },
       fetchQuestions: function (since) {
@@ -100,12 +134,14 @@
         return Promise.resolve(tables.qs.filter(function (r) { return r.room === cloneRoom() && r.published && r.id > n; }));
       },
       withdrawQuestion: function (id) {
-        tables.qs.forEach(function (r) { if (r.id === Number(id)) r.published = false; });
+        applyPatch('qs', id, { published: false });
+        emit({ type: 'update', table: 'qs', id: Number(id), patch: { published: false } });
         return Promise.resolve([]);
       },
       submitAnswer: function (qid, choice) {
-        var row = { id: ++seq.ans, question_id: parseInt(qid, 10), room: cloneRoom(), display_name: identity.nickname, choice: parseInt(choice, 10), created_at: new Date().toISOString() };
+        var row = { id: nextId('ans'), question_id: parseInt(qid, 10), room: cloneRoom(), display_name: identity.nickname, choice: parseInt(choice, 10), created_at: new Date().toISOString() };
         tables.ans.push(row);
+        emit({ type: 'insert', table: 'ans', row: row });
         return Promise.resolve([clone(row)]);
       },
       fetchAnswers: function (qid) {

@@ -1216,6 +1216,7 @@
       if(r.visible !== false && !state.live.ownDmIds[r.id]) shoot(r.content);
     });
     if(id.role === "teacher") refreshTeacherList();
+    else refreshStudentDanmaku();
   }
   function handleQuestionRows(rows, id){
     if(!rows || !rows.length) return;
@@ -1342,6 +1343,18 @@
       }).catch(function(){});
     }
   }
+  function refreshStudentDanmaku(){
+    var box = byId("cfLiveDmFeed");
+    if(!box) return;
+    collectDanmakuAll().then(function(all){
+      var rows = all.filter(function(r){ return r.visible !== false; }).slice(-100).reverse();
+      box.innerHTML = rows.length ? rows.map(function(r){
+        var mine = state.live.ownDmIds[r.id];
+        return '<div class="cf-dm-row' + (mine ? " cf-dm-mine" : "") + '"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
+          '<span class="cf-dm-text">' + esc(r.content) + "</span></div>";
+      }).join("") : '<div class="cf-empty">暂无弹幕，发一条试试</div>';
+    }).catch(function(){});
+  }
   function parseOptions(raw){
     if(Array.isArray(raw)) return raw;
     try { var a = JSON.parse(raw || "[]"); return Array.isArray(a) ? a : []; } catch(e){ return []; }
@@ -1461,10 +1474,12 @@
       ' <button type="button" class="cf-btn ghost" data-cf-modal="liveSwitch">切换身份</button></div>' +
       '<label class="cf-field"><span>发送弹幕到教师端</span><input id="cfLiveDmText" type="text" maxlength="200" placeholder="输入弹幕，回车发送"></label>' +
       '<button type="button" class="cf-btn" data-cf-modal="liveSend">发送弹幕</button>' +
+      '<h4 class="cf-h4">课堂弹幕（与教师端、其他同学互通）</h4><div id="cfLiveDmFeed" class="cf-live-list"><div class="cf-empty">加载中…</div></div>' +
       '<h4 class="cf-h4">当前题目</h4><div id="cfLiveQuestion" class="cf-q-card"><div class="cf-empty">等待教师发布题目…</div></div>' +
       '<p class="cf-sub">弹幕与题目每 2 秒自动同步；无需刷新页面。</p>';
     openModal("课堂互动 · 学生端", body, '<button type="button" class="cf-btn ghost" data-cf-modal="close">关闭</button>');
     if(state.live.degraded) showSyncBanner();
+    refreshStudentDanmaku();
     state.live.currentQ = 0;
     if(state.live.lastQuestion) showIncomingQuestion(state.live.lastQuestion);
     var f = byId("cfLiveDmText");
@@ -1482,6 +1497,7 @@
     var layer = byId("cfDanmaku");
     shoot(text, "own");
     if(!layer || layer.hidden) toast("弹幕已发送");
+    refreshStudentDanmaku();
     f.focus();
   }).catch(function(err){ toast(err.message, "warn"); });
   }

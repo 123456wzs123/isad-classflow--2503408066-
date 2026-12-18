@@ -58,7 +58,7 @@ index 544001f..ec43e74 100644
      run();
      timer = setInterval(run, ms || CFG.pollMs);
 diff --git a/classflow.js b/classflow.js
-index 9c28d43..2e907db 100644
+index 9c28d43..a0df40f 100644
 --- a/classflow.js
 +++ b/classflow.js
 @@ -7,12 +7,14 @@
@@ -651,7 +651,7 @@ index 9c28d43..2e907db 100644
        '<p class="cf-sub">点击下方「上传到线上仓库」，用有写权限的 GitHub 令牌即可把 <code>选课名单.json</code> 直接提交到线上仓库；也可写入本地目录或下载后手动提交。</p></div>' +
        '<pre class="cf-json-preview">' + esc(json.slice(0, 1200)) + (json.length > 1200 ? "\n…" : "") + "</pre>";
      m.querySelector(".cf-modal-foot").innerHTML =
-@@ -894,41 +1187,140 @@
+@@ -894,41 +1187,141 @@
      toast("已进入课堂：" + (room || cloud().config.defaultRoom));
    }
    function stopLiveSync(){
@@ -690,6 +690,7 @@ index 9c28d43..2e907db 100644
 +      if(r.visible !== false && !state.live.ownDmIds[r.id]) shoot(r.content);
 +    });
 +    if(id.role === "teacher") refreshTeacherList();
++    else refreshStudentDanmaku();
 +  }
 +  function handleQuestionRows(rows, id){
 +    if(!rows || !rows.length) return;
@@ -811,7 +812,7 @@ index 9c28d43..2e907db 100644
            return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
              '<span class="cf-dm-text">' + esc(r.content) + "</span>" +
              (r.visible !== false ? '<button type="button" class="cf-dm-hide" data-hide="' + r.id + '">隐藏</button>' : '<span class="cf-dm-hidden">已隐藏</span>') +
-@@ -938,8 +1330,9 @@
+@@ -938,8 +1331,9 @@
      }
      var qbox = byId("cfLiveQuestionList");
      if(qbox){
@@ -823,7 +824,26 @@ index 9c28d43..2e907db 100644
            var opts = parseOptions(r.options);
            return '<div class="cf-q-row"><b>#' + r.id + " " + esc(r.stem) + "</b>" +
              '<span class="cf-sub">' + opts.map(function(o, i){ return "ABCD"[i] + ". " + esc(o); }).join(" · ") + "</span>" +
-@@ -968,10 +1361,12 @@
+@@ -949,6 +1343,18 @@
+       }).catch(function(){});
+     }
+   }
++  function refreshStudentDanmaku(){
++    var box = byId("cfLiveDmFeed");
++    if(!box) return;
++    collectDanmakuAll().then(function(all){
++      var rows = all.filter(function(r){ return r.visible !== false; }).slice(-100).reverse();
++      box.innerHTML = rows.length ? rows.map(function(r){
++        var mine = state.live.ownDmIds[r.id];
++        return '<div class="cf-dm-row' + (mine ? " cf-dm-mine" : "") + '"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
++          '<span class="cf-dm-text">' + esc(r.content) + "</span></div>";
++      }).join("") : '<div class="cf-empty">暂无弹幕，发一条试试</div>';
++    }).catch(function(){});
++  }
+   function parseOptions(raw){
+     if(Array.isArray(raw)) return raw;
+     try { var a = JSON.parse(raw || "[]"); return Array.isArray(a) ? a : []; } catch(e){ return []; }
+@@ -968,10 +1374,12 @@
        '<label class="cf-field"><span>选项（每行一个，A/B/C/D）</span><textarea id="cfQOpts" rows="4" placeholder="需求规格说明书&#10;项目计划&#10;测试报告&#10;用户手册"></textarea></label>' +
        '<label class="cf-field"><span>正确答案</span><select id="cfQAnswer"><option value="0">A</option><option value="1">B</option><option value="2">C</option><option value="3">D</option></select></label>' +
        '<button type="button" class="cf-btn" data-cf-modal="livePublish">发布题目</button>' +
@@ -836,7 +856,7 @@ index 9c28d43..2e907db 100644
      refreshTeacherList();
      var mb = state.modal.querySelector(".cf-modal-body");
      mb.addEventListener("click", function(e){
-@@ -985,19 +1380,79 @@
+@@ -985,19 +1393,79 @@
        if(t.matches && t.matches("[data-stats]")) showStats(t.getAttribute("data-stats"));
      });
    }
@@ -926,17 +946,22 @@ index 9c28d43..2e907db 100644
      }).catch(function(err){ toast(err.message, "warn"); });
    }
    function openStudentPanel(id){
-@@ -1009,6 +1464,9 @@
+@@ -1006,9 +1474,14 @@
+       ' <button type="button" class="cf-btn ghost" data-cf-modal="liveSwitch">切换身份</button></div>' +
+       '<label class="cf-field"><span>发送弹幕到教师端</span><input id="cfLiveDmText" type="text" maxlength="200" placeholder="输入弹幕，回车发送"></label>' +
+       '<button type="button" class="cf-btn" data-cf-modal="liveSend">发送弹幕</button>' +
++      '<h4 class="cf-h4">课堂弹幕（与教师端、其他同学互通）</h4><div id="cfLiveDmFeed" class="cf-live-list"><div class="cf-empty">加载中…</div></div>' +
        '<h4 class="cf-h4">当前题目</h4><div id="cfLiveQuestion" class="cf-q-card"><div class="cf-empty">等待教师发布题目…</div></div>' +
        '<p class="cf-sub">弹幕与题目每 2 秒自动同步；无需刷新页面。</p>';
      openModal("课堂互动 · 学生端", body, '<button type="button" class="cf-btn ghost" data-cf-modal="close">关闭</button>');
 +    if(state.live.degraded) showSyncBanner();
++    refreshStudentDanmaku();
 +    state.live.currentQ = 0;
 +    if(state.live.lastQuestion) showIncomingQuestion(state.live.lastQuestion);
      var f = byId("cfLiveDmText");
      f.addEventListener("keydown", function(e){ if(e.key === "Enter"){ e.preventDefault(); sendLive(); } });
    }
-@@ -1016,7 +1474,16 @@
+@@ -1016,7 +1489,17 @@
      var f = byId("cfLiveDmText");
      if(!f || !f.value.trim()){ toast("请输入弹幕内容", "warn"); return; }
      var text = f.value.trim();
@@ -949,12 +974,13 @@ index 9c28d43..2e907db 100644
 +    var layer = byId("cfDanmaku");
 +    shoot(text, "own");
 +    if(!layer || layer.hidden) toast("弹幕已发送");
++    refreshStudentDanmaku();
 +    f.focus();
 +  }).catch(function(err){ toast(err.message, "warn"); });
    }
    function showIncomingQuestion(q){
      var box = byId("cfLiveQuestion");
-@@ -1042,20 +1509,211 @@
+@@ -1042,20 +1525,211 @@
      };
    }
  
@@ -1173,7 +1199,7 @@ index 9c28d43..2e907db 100644
      var layer = byId("cfDanmaku");
      if(!layer){
        layer = document.createElement("div");
-@@ -1065,41 +1723,166 @@
+@@ -1065,41 +1739,166 @@
        layer.setAttribute("aria-hidden", "true");
        document.body.appendChild(layer);
      }
@@ -1363,7 +1389,7 @@ index 9c28d43..2e907db 100644
    }
  
    /* ---------------- 练习入口 ---------------- */
-@@ -1129,7 +1912,7 @@
+@@ -1129,7 +1928,7 @@
      else loadFromRepo(true).catch(function(){});
      initDock();
      if(cloud() && cloud().getIdentity()){
@@ -1372,7 +1398,7 @@ index 9c28d43..2e907db 100644
      }
    });
  
-@@ -1137,6 +1920,14 @@
+@@ -1137,6 +1936,14 @@
    window.ClassFlow = {
      parseText: parseRosterText,
      guessMapping: guessMapping,
@@ -1388,7 +1414,7 @@ index 9c28d43..2e907db 100644
      getRoster: function(){ return state.roster; }
    };
 diff --git a/style.css b/style.css
-index eaf681d..feed725 100644
+index eaf681d..6f43a66 100644
 --- a/style.css
 +++ b/style.css
 @@ -447,6 +447,21 @@ body.cf-lock{overflow:hidden}
@@ -1439,7 +1465,15 @@ index eaf681d..feed725 100644
  @keyframes cfDanmakuMove{from{transform:translateX(0)}to{transform:translateX(calc(-100vw - 100%))}}
  .cf-practice-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
  .cf-practice-card{display:block;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:linear-gradient(180deg,#fff,#f7fbfc);color:var(--dark);font-size:13px;line-height:1.5;transition:transform .15s,border-color .15s}
-@@ -517,4 +550,4 @@ body.cf-lock{overflow:hidden}
+@@ -509,6 +542,7 @@ body.cf-lock{overflow:hidden}
+ .cf-dm-text{flex:1;word-break:break-word}
+ .cf-dm-hide{border:1px solid var(--line);background:#fff;border-radius:5px;color:#8a3b31;cursor:pointer;font-size:11px;padding:2px 7px}
+ .cf-dm-hidden{color:var(--mute);font-size:11px}
++.cf-dm-mine{border-left:3px solid #e0a800;background:rgba(255,224,102,.14)}
+ .cf-q-row{display:flex;flex-direction:column;gap:5px;padding:9px 10px;border-bottom:1px solid var(--line);font-size:12.5px}
+ .cf-q-row:last-child{border-bottom:0}
+ .cf-q-row .cf-btn{align-self:flex-start;padding:2px 8px;font-size:11px}
+@@ -517,4 +551,4 @@ body.cf-lock{overflow:hidden}
  .cf-q-opt{display:block;width:100%;text-align:left;margin:5px 0;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
  .cf-q-opt:hover{border-color:var(--teal);background:#f2faf8}
  .cf-q-opt.picked{border-color:var(--teal);background:#e7f4f0;font-weight:700}
