@@ -506,6 +506,9 @@ body.cf-lock{overflow:hidden}
 .cf-dmp-opts{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;color:var(--mute);font-size:12px}
 .cf-dmp-size{display:flex;align-items:center;gap:4px}
 .cf-dmp-size select{border:1px solid var(--line);border-radius:6px;padding:2px 4px;font:inherit;font-size:12px;background:#fff;color:var(--ink)}
+.cf-dmp-size input[type=number]{width:56px;border:1px solid var(--line);border-radius:6px;padding:2px 4px;font:inherit;font-size:12px;background:#fff;color:var(--ink)}
+.cf-dmp-font{display:flex;align-items:center;gap:4px}
+.cf-dmp-font select{border:1px solid var(--line);border-radius:6px;padding:2px 4px;font:inherit;font-size:12px;background:#fff;color:var(--ink)}
 .cf-dmp-colors{display:flex;gap:5px}
 .cf-dmp-color{width:16px;height:16px;border-radius:50%;border:1px solid rgba(0,0,0,.2);cursor:pointer;padding:0}
 .cf-dmp-color.on{outline:2px solid var(--teal);outline-offset:1px}
