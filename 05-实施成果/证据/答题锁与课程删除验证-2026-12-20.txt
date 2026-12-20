@@ -15,3 +15,14 @@ page errors: []
 6. 学生入口刷新课程列表不再出现该课程；
 7. 教师以同一年级号/课程号重新建课成功，名单为空（0 人），旧名单分片不再恢复；
 8. 回归：跨浏览器弹幕互通、隐藏/撤回、教师换浏览器恢复名单脚本（cross_browser.py）仍全部通过。
+
+补充验证（verify_fixes.py，针对验证子代理提出的问题）：
+输出：
+empty course delete ok
+immediate recreate after end ok (not kicked)
+teacher switch identity deletes course ok
+page errors: []
+检查项：
+9. 新建空课程（无名单、无签到）点「结束课程」→ 确认后直接删除课程并回到入口，课程目录行与名单分片已清（保留 courseDeleted 标记）；
+10. 结束课程后 0.25 秒内以同课程号重建 → 教师端不被旧 ended 行踢出，面板保持打开、身份保留（控制消息按建课时间归属当前会话）；
+11. 教师点「切换身份」→ 确认后删除当前课程并回到入口。

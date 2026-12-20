@@ -89,6 +89,18 @@
     function applyPatch(t, id, patch) {
       (tables[t] || []).forEach(function (r) { if (r.id === Number(id)) Object.assign(r, patch || {}); });
     }
+    function purgeCatalogRows(room) {
+      var r = String(room || '').trim();
+      tables.dm = tables.dm.filter(function (row) {
+        if (row.room !== '__catalog__') return true;
+        var c = String(row.content || '');
+        if (c.indexOf(CTRL_PREFIX) !== 0) return true;
+        var p; try { p = JSON.parse(c.slice(CTRL_PREFIX.length)); } catch (e) { return true; }
+        if (!p) return true;
+        var hit = (p.t === 'roster' && p.room === r) || ((p.t === 'course' || p.t === 'courseEnded') && p.id === r);
+        return !hit;
+      });
+    }
     if (channel) {
       channel.onmessage = function (ev) {
         var m = ev.data || {};
@@ -104,6 +116,8 @@
           tables.courses.forEach(function (c) { if (c.id === m.id) c.ended = true; });
         } else if (m.type === 'courseDeleted') {
           tables.courses = tables.courses.filter(function (c) { return c.id !== m.id; });
+        } else if (m.type === 'catalogPurge') {
+          purgeCatalogRows(m.room);
         } else if (m.type === 'purge') {
           var keys = m.tables || [];
           keys.forEach(function (t) {
@@ -239,6 +253,12 @@
         tables.dm.push(drow);
         emit({ type: 'insert', table: 'dm', row: drow });
         return Promise.resolve([clone({ id: id, deleted: true })]);
+      },
+      purgeCatalogCourse: function (room) {
+        var r = String(room || '').trim();
+        purgeCatalogRows(r);
+        emit({ type: 'catalogPurge', room: r });
+        return Promise.resolve([0]);
       },
       purgeRoom: function (room, list) {
         var r = String(room || '').trim();

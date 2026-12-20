@@ -185,11 +185,11 @@ function createMockCloud(opts) {
     },
     createCourse: function (course) {
       return gate("createCourse").then(function () {
-        var entry = { t: "course", id: trim(course.grade) + "/" + trim(course.course), grade: trim(course.grade), course: trim(course.course), name: trim(course.name), teacher: trim(course.teacher), created_at: now() };
-        var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify(entry), nickname: entry.teacher, visible: true, created_at: now() };
+        var entry = { id: trim(course.grade) + "/" + trim(course.course), grade: trim(course.grade), course: trim(course.course), name: trim(course.name), teacher: trim(course.teacher), created_at: now() };
+        var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify({ t: "course", id: entry.id, grade: entry.grade, course: entry.course, name: entry.name, teacher: entry.teacher, created_at: entry.created_at }), nickname: entry.teacher, visible: true, created_at: entry.created_at };
         tables.danmaku.push(row);
         tables.courses.push(entry);
-        return [clone(row)];
+        return [clone(entry)];
       });
     },
     finishCourse: function (course) {
@@ -220,6 +220,22 @@ function createMockCloud(opts) {
           var before = tables[key].length;
           tables[key] = tables[key].filter(function (row) { return row.room !== room; });
           removed += before - tables[key].length;
+        });
+        return [removed];
+      });
+    },
+    purgeCatalogCourse: function (r) {
+      return gate("purgeCatalogCourse").then(function () {
+        var room = trim(r), removed = 0;
+        tables.danmaku = tables.danmaku.filter(function (row) {
+          if (row.room !== "__catalog__") return true;
+          var c = String(row.content || "");
+          if (c.indexOf(CTRL_PREFIX) !== 0) return true;
+          var p; try { p = JSON.parse(c.slice(CTRL_PREFIX.length)); } catch (e) { return true; }
+          if (!p) return true;
+          var hit = (p.t === "roster" && p.room === room) || ((p.t === "course" || p.t === "courseEnded") && p.id === room);
+          if (hit) removed++;
+          return !hit;
         });
         return [removed];
       });

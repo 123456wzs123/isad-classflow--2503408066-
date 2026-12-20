@@ -651,6 +651,46 @@ function loadClassFlowCloud() {
     eq(CF.parseRosterChunks(rows).map((s) => [s.状态, s.备注]), [["迟到", "塞车"]]);
   });
 
+  await test("云端：删除后重建同课程号只返回一门课且带建课时间", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const P = "\u0001CF:";
+    const rows = [
+      { id: 1, room: "__catalog__", content: P + JSON.stringify({ t: "course", id: "G1/C1", grade: "G1", course: "C1", name: "旧课", teacher: "师", created_at: "2026-01-01T00:00:00.000Z" }) },
+      { id: 2, room: "__catalog__", content: P + JSON.stringify({ t: "courseDeleted", id: "G1/C1" }) },
+      { id: 3, room: "__catalog__", content: P + JSON.stringify({ t: "course", id: "G1/C1", grade: "G1", course: "C1", name: "新课", teacher: "师", created_at: "2026-01-02T00:00:00.000Z" }) }
+    ];
+    function chain() {
+      let room = null, gt = 0, lim = 100;
+      const q = {};
+      q.select = () => q;
+      q.eq = (col, val) => { if (col === "room") room = val; return q; };
+      q.gt = (col, val) => { if (col === "id") gt = Number(val) || 0; return q; };
+      q.order = () => q;
+      q.limit = (n) => { lim = Number(n) || 100; return q; };
+      q.then = (res, rej) => Promise.resolve({ data: rows.filter((r) => r.room === room && r.id > gt).sort((a, b) => a.id - b.id).slice(0, lim) }).then(res, rej);
+      return q;
+    }
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from() { return chain(); } } }; } };
+    CFC.setIdentity("teacher", "G1/C1", "师");
+    const list = await CFC.fetchCourses();
+    eq(list.length, 1, "重建后课程重复");
+    eq([list[0].name, list[0].created_at], ["新课", "2026-01-02T00:00:00.000Z"]);
+  });
+
+  await test("mock：purgeCatalogCourse 清除课程目录行与名单分片并保留删除标记", async () => {
+    const c = createMockCloud();
+    c.setIdentity("teacher", "G1/C1", "某老师");
+    await c.createCourse({ grade: "G1", course: "C1", name: "课", teacher: "某老师" });
+    await c.sendCatalogControl({ t: "roster", room: "G1/C1", p: "r1", i: 0, n: 1, d: JSON.stringify([{ s: "2503408001", n: "张三", st: "正常" }]) });
+    await c.deleteCourse({ grade: "G1", course: "C1", teacher: "某老师" });
+    await c.purgeCatalogCourse("G1/C1");
+    const rows = await c.fetchCatalogRows();
+    const payloads = rows.map((r) => JSON.parse(r.content.slice(c.CTRL_PREFIX.length)));
+    eq(payloads.some((p) => p.t === "roster" || p.t === "course" || p.t === "courseEnded"), false, "目录残留该课程行");
+    eq(payloads.filter((p) => p.t === "courseDeleted" && p.id === "G1/C1").length, 1, "删除标记应保留");
+  });
+
   await test("mock：故障注入可模拟网络失败", async () => {
     const c = createMockCloud();
     c.setIdentity("student", "T1", "小明");

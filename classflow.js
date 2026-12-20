@@ -934,7 +934,15 @@
       var a = b.getAttribute("data-cf-modal");
       if(a === "close") closeModal();
       else if(a === "liveEnter") enterLive();
-      else if(a === "liveSwitch"){ cloud().clearIdentity(); unlockIdentity(); stopLiveSync(); closeModal(); openLiveEntry(); }
+      else if(a === "liveSwitch"){
+        var sw = liveIdentity();
+        if(sw && sw.role === "teacher"){
+          if(!confirm("切换身份将退出当前课程并删除该课程（含名单与云端数据），确定继续吗？")) return;
+          deleteCurrentCourse(sw, "切换身份退出", "");
+          return;
+        }
+        cloud().clearIdentity(); unlockIdentity(); stopLiveSync(); closeModal(); openLiveEntry();
+      }
       else if(a === "livePublish"){
         var stem = byId("cfQStem"), opts = byId("cfQOpts"), ans = byId("cfQAnswer"), durEl = byId("cfQDur");
         if(!stem || !stem.value.trim()){ toast("请输入题干", "warn"); return; }
@@ -1319,6 +1327,10 @@
       return obj && obj.room && obj.sid ? obj : null;
     } catch(e){ return null; }
   }
+  /* 控制消息归属当前这次建课：同课程号删除后重建时，旧会话的 ended/signin 不再影响新会话 */
+  function ctrlMatchesCourse(p, id){
+    return !id || !id.courseCreatedAt || (p && p.courseCreatedAt === id.courseCreatedAt);
+  }
   function writeStudentLock(lock){
     try { sessionStorage.setItem(LOCK_KEY, JSON.stringify(lock)); } catch(e){}
   }
@@ -1532,7 +1544,7 @@
     if(!hasCloud()){ toast("互动模块未加载", "warn"); return; }
     var lock = readStudentLock();
     if(lock){
-      cloud().setIdentity("student", lock.room, lock.name, {sid:lock.sid, grade:lock.grade, course:lock.course, courseName:lock.courseName, teacher:lock.teacher});
+      cloud().setIdentity("student", lock.room, lock.name, {sid:lock.sid, grade:lock.grade, course:lock.course, courseName:lock.courseName, teacher:lock.teacher, courseCreatedAt:lock.courseCreatedAt});
       if(!state.live.running) startLiveSync();
       openLivePanel();
       return;
@@ -1587,7 +1599,7 @@
     state.live.ended = false;
     cloud().setIdentity(role, room, name, extra);
     if(role === "student"){
-      writeStudentLock({room:room, sid:extra.sid, name:name, grade:extra.grade, course:extra.course, courseName:extra.courseName, teacher:extra.teacher});
+      writeStudentLock({room:room, sid:extra.sid, name:name, grade:extra.grade, course:extra.course, courseName:extra.courseName, teacher:extra.teacher, courseCreatedAt:extra.courseCreatedAt});
       state.live.ended = false;
     } else {
       unlockIdentity();
@@ -1637,12 +1649,13 @@
           if(trim(ex.teacher) !== tname){ toast("课程 " + room + " 已由 " + ex.teacher + " 老师创建", "warn"); return Promise.reject({handled:true}); }
           return ex;
         }
-        return cloud().createCourse({grade:grade, course:code, name:cname, teacher:tname}).then(function(){
-          return {id:room, grade:grade, course:code, name:cname, teacher:tname, ended:false};
+        return cloud().createCourse({grade:grade, course:code, name:cname, teacher:tname}).then(function(rows){
+          var made = rows && rows[0];
+          return {id:room, grade:grade, course:code, name:cname, teacher:tname, ended:false, created_at:(made && made.created_at) || ""};
         });
       }).then(function(c){
         if(!c) return;
-        finishEnterLive("teacher", c.id, c.teacher, {grade:c.grade, course:c.course, courseName:c.name, teacher:c.teacher});
+        finishEnterLive("teacher", c.id, c.teacher, {grade:c.grade, course:c.course, courseName:c.name, teacher:c.teacher, courseCreatedAt:c.created_at || ""});
       }).catch(function(err){
         if(err && err.handled) return;
         toast((err && err.message) || "创建/进入课程失败", "warn");
@@ -1662,7 +1675,7 @@
       if(!hit){ toast("学号 " + sid + " 不在该课程名单中", "warn"); return; }
       var nm = trim(hit.姓名);
       if(!nm){ toast("名单中该学号缺少姓名", "warn"); return; }
-      finishEnterLive("student", roomId, nm, {sid:sid, grade:c.grade, course:c.course, courseName:c.name, teacher:c.teacher});
+      finishEnterLive("student", roomId, nm, {sid:sid, grade:c.grade, course:c.course, courseName:c.name, teacher:c.teacher, courseCreatedAt:c.created_at || ""});
     }).catch(function(err){ toast((err && err.message) || "校验名单失败", "warn"); });
   }
   function stopLiveSync(){
@@ -1786,7 +1799,9 @@
     cloud().fetchCourses().then(function(list){
       var cur = liveIdentity();
       if(!cur || cur.room !== id.room) return;
-      var active = (list || []).some(function(c){ return c.id === id.room && !c.ended; });
+      var active = (list || []).some(function(c){
+        return c.id === id.room && !c.ended && (!id.courseCreatedAt || c.created_at === id.courseCreatedAt);
+      });
       if(active) return;
       state.live.ended = true;
       forceLeave(cur.role === "student" ? "老师已结束本课程，你已被退出课堂" : "课程已结束，已退出课堂");
@@ -1796,6 +1811,7 @@
     var p = ctrlPayload(r);
     if(!p || !p.t) return;
     id = id || liveIdentity() || {};
+    if((p.t === "signin" || p.t === "signinAck" || p.t === "ended") && !ctrlMatchesCourse(p, id)) return;
     if(p.t === "presence"){
       if(id.role !== "teacher") return;
       var key = p.sid || ("n:" + (p.name || r.nickname || ""));
@@ -1853,16 +1869,17 @@
       ? collectRecentRows(cur0.room, 10)
       : collectDanmakuAll();
     rowsPromise.then(function(rows){
+      var cur = liveIdentity(); if(!cur) return;
       var endedSeen = false;
       rows.forEach(function(r){
         if(!isCtrlRow(r)) return;
         var p = ctrlPayload(r);
         if(!p) return;
+        if(!ctrlMatchesCourse(p, cur)) return;
         if(p.t === "signin") registerSignin(p);
         else if(p.t === "signinAck") registerSigninAck(p, true);
         else if(p.t === "ended") endedSeen = true;
       });
-      var cur = liveIdentity(); if(!cur) return;
       if(endedSeen){
         state.live.ended = true;
         forceLeave(cur.role === "student" ? "老师已结束本课程，你已被退出课堂" : "课程已结束，已退出课堂");
@@ -1937,7 +1954,7 @@
     var durEl = byId("cfSigninDur");
     var d = parseInt(durEl ? durEl.value : "", 10);
     if(!(d >= 10 && d <= 600)){ toast("签到时长应为 10–600 秒", "warn"); return; }
-    var sg = {t:"signin", id:"sg" + Date.now(), duration:d, deadline:Date.now() + d * 1000, ts:Date.now()};
+    var sg = {t:"signin", id:"sg" + Date.now(), duration:d, deadline:Date.now() + d * 1000, ts:Date.now(), courseCreatedAt:id.courseCreatedAt || ""};
     registerSignin({id:sg.id, duration:sg.duration, deadline:sg.deadline, ts:sg.ts});
     renderTeacherSignin();
     sendControl(sg).then(function(){ toast("签到已发布，学生端会收到提示"); }).catch(function(err){ toast((err && err.message) || "发布签到失败", "warn"); });
@@ -1950,19 +1967,41 @@
     if(s.acked[id.sid]){ toast("你已经签到过了"); renderStudentSignin(); return; }
     s.acked[id.sid] = {name:id.nickname, ts:Date.now(), notified:true};
     renderStudentSignin();
-    sendControl({t:"signinAck", id:s.id, sid:id.sid, name:id.nickname}).then(function(){ toast("签到成功"); }).catch(function(err){
+    sendControl({t:"signinAck", id:s.id, sid:id.sid, name:id.nickname, courseCreatedAt:id.courseCreatedAt || ""}).then(function(){ toast("签到成功"); }).catch(function(err){
       delete s.acked[id.sid];
       renderStudentSignin();
       toast((err && err.message) || "签到失败", "warn");
     });
   }
+  /* 直接删除当前课程（不生成考勤名单）：用于刚创建的空课程或尚未发布签到的课程 */
+  function deleteCurrentCourse(id, why, nextRole){
+    sendControl({t:"ended", id:"del" + Date.now(), courseCreatedAt:id.courseCreatedAt || ""}).catch(function(){});
+    if(typeof cloud().finishCourse === "function") cloud().finishCourse({grade:id.grade, course:id.course, teacher:id.teacher || id.nickname}).catch(function(){});
+    if(typeof cloud().deleteCourse === "function") cloud().deleteCourse({grade:id.grade, course:id.course, teacher:id.teacher || id.nickname}).catch(function(){});
+    if(typeof cloud().purgeCatalogCourse === "function") cloud().purgeCatalogCourse(id.room).catch(function(){});
+    if(typeof cloud().purgeRoom === "function"){
+      cloud().purgeRoom(id.room, ["cf_answers", "cf_questions"]).catch(function(){});
+      setTimeout(function(){ cloud().purgeRoom(id.room, ["cf_danmaku"]).catch(function(){}); }, 4000);
+    }
+    state.live.ended = true;
+    cloud().clearIdentity();
+    unlockIdentity();
+    stopLiveSync();
+    clearLocalCourse(id.room);
+    closeModal();
+    openLiveEntry(nextRole === "" ? undefined : (nextRole || "teacher"));
+    toast("课程已删除并退出（" + why + "）");
+  }
   function endCourse(){
     var id = liveIdentity();
     if(!id || id.role !== "teacher"){ toast("仅教师可结束课程", "warn"); return; }
     var sg = latestSignin();
-    if(!sg){ toast("请先发布签到并让学生签到", "warn"); return; }
     var roster = currentTeacherRoster();
-    if(!roster.length){ toast("名单为空，请先导入名单", "warn"); return; }
+    if(!sg || !roster.length){
+      var why = !roster.length ? "名单为空" : "尚未发布签到";
+      if(confirm("当前课程" + why + "，无法生成考勤名单。是否直接删除该课程并退出？")) deleteCurrentCourse(id, why, "teacher");
+      return;
+    }
     var rows = roster.map(function(s){
       var st;
       if(s.状态 === "请假") st = "请假";
@@ -1977,10 +2016,11 @@
       课程: id.courseName || state.roster.课程 || "", 年级: id.grade || "", 课程号: id.course || "", 教师: id.teacher || id.nickname,
       签到: sg.id, 生成时间: new Date().toLocaleString("zh-CN"), 记录: rows
     };
-    sendControl({t:"ended", id:sg.id}).catch(function(){});
+    sendControl({t:"ended", id:sg.id, courseCreatedAt:id.courseCreatedAt || ""}).catch(function(){});
     if(typeof cloud().finishCourse === "function") cloud().finishCourse({grade:id.grade, course:id.course, teacher:id.teacher || id.nickname}).catch(function(){});
     // 退出即删除课程：目录写删除标记（不再出现在课程列表、课程号可重新创建），并清理云端课堂数据与本机残留
     if(typeof cloud().deleteCourse === "function") cloud().deleteCourse({grade:id.grade, course:id.course, teacher:id.teacher || id.nickname}).catch(function(){});
+    if(typeof cloud().purgeCatalogCourse === "function") cloud().purgeCatalogCourse(id.room).catch(function(){});
     if(typeof cloud().purgeRoom === "function"){
       cloud().purgeRoom(id.room, ["cf_answers", "cf_questions"]).catch(function(){});
       setTimeout(function(){ cloud().purgeRoom(id.room, ["cf_danmaku"]).catch(function(){}); }, 4000);
@@ -2865,7 +2905,7 @@
     if(!hasCloud()) return;
     var lock = readStudentLock();
     if(lock){
-      cloud().setIdentity("student", lock.room, lock.name, {sid:lock.sid, grade:lock.grade, course:lock.course, courseName:lock.courseName, teacher:lock.teacher});
+      cloud().setIdentity("student", lock.room, lock.name, {sid:lock.sid, grade:lock.grade, course:lock.course, courseName:lock.courseName, teacher:lock.teacher, courseCreatedAt:lock.courseCreatedAt});
     } else {
       var id0 = cloud().getIdentity();
       if(id0 && id0.role === "teacher") bindRoster(id0.room, id0.courseName);

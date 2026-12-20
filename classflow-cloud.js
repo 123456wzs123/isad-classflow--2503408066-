@@ -266,7 +266,7 @@
     var content = CTRL_PREFIX + JSON.stringify(entry);
     return ensureClient().then(function(c){
       return c.database.from("cf_danmaku").insert({room: CATALOG_ROOM, content: content, nickname: teacher, visible: true}).select("id, content");
-    }).then(unwrap);
+    }).then(unwrap).then(function(){ return [entry]; });
   }
   function finishCourse(course){
     var grade = trim(course && course.grade), code = trim(course && course.course);
@@ -290,7 +290,7 @@
         if(p.t === "courseEnded"){ if(map[p.id]) map[p.id].ended = true; return; }
         if(p.t !== "course" || map[p.id]) return;
         map[p.id] = {id: p.id, grade: p.grade, course: p.course, name: p.name, teacher: p.teacher, created_at: p.created_at || "", ended: false};
-        order.push(p.id);
+        if(order.indexOf(p.id) < 0) order.push(p.id);
       });
       return order.filter(function(id){ return !!map[id]; }).map(function(id){ return map[id]; });
     });
@@ -304,6 +304,28 @@
         room: CATALOG_ROOM, content: content, nickname: trim((course && course.teacher) || "teacher"), visible: true
       }).select("id");
     }).then(unwrap);
+  }
+  /* 删除课程目录里属于该课程的历史行（建课/结束行与该课程的名单分片，含学生信息）；保留 courseDeleted 标记；无 DELETE 权限时忽略 */
+  function purgeCatalogCourse(room){
+    var r = trim(room);
+    if(!r) return Promise.resolve(0);
+    return fetchCatalogRows().then(function(rows){
+      var ids = [];
+      rows.forEach(function(row){
+        var content = String(row.content || "");
+        if(content.indexOf(CTRL_PREFIX) !== 0) return;
+        var p;
+        try { p = JSON.parse(content.slice(CTRL_PREFIX.length)); } catch(e){ return; }
+        if(!p) return;
+        if((p.t === "roster" && p.room === r) || ((p.t === "course" || p.t === "courseEnded") && p.id === r)) ids.push(row.id);
+      });
+      if(!ids.length) return 0;
+      return ensureClient().then(function(c){
+        return Promise.resolve().then(function(){
+          return c.database.from("cf_danmaku").delete().in("id", ids);
+        }).then(unwrap).then(function(){ return ids.length; }).catch(function(){ return 0; });
+      });
+    });
   }
   /* 删除该课堂号下的云端数据（默认三表；某表无权限删除时忽略，不影响其他表） */
   function purgeRoom(room, tables){
@@ -358,6 +380,7 @@
     createCourse: createCourse,
     finishCourse: finishCourse,
     deleteCourse: deleteCourse,
+    purgeCatalogCourse: purgeCatalogCourse,
     purgeRoom: purgeRoom,
     fetchCourses: fetchCourses,
     poll: poll

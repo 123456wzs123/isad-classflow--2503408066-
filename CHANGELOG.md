@@ -14,6 +14,11 @@
   - 原因：学生可重复提交/修改答案（每次点击都新增答卷）；缺少删除课程能力——结束课程只标记 ended，课程号不可复用，云端答卷/题目与本机名单、答案键、作答记录残留
   - 行为：云端 `submitAnswer` 先按 `room+question_id+display_name` 查重再插入，重复拒绝；前端按本机作答记录渲染锁定态（选项禁用、已选高亮、提示不可修改，重开/刷新保持）；结束课程写入 `courseDeleted` 并从目录移除，`purgeRoom` 清理云端 `cf_answers`/`cf_questions`（`cf_danmaku` 延迟 4 秒），`clearLocalCourse` 清理本机残留；`catalogRosterRows` 只取最近一次建课后的名单分片；学生端 `checkCourseActive` 限频检查课程目录并兜底强制退出；名单分片恢复完整考勤状态；弹幕种子游标从最新一条开始（`seedDanmakuCursor`）；`parseRosterChunks` 先按 id 排序
   - 验证：`node --check` 通过；`npm test` 49/49（新增重复作答拒绝、删除课程/清理、乱序名单分片 3 个用例）；Playwright 实测（`证据/答题锁与课程删除验证-2026-12-20.txt`）：提交后选项全禁用并重开仍锁定、mock 重复提交被拒；结束课程后学生约 5 秒内退出、本机名单清空、学生课程列表为空、教师以同课程号重建成功且名单 0 人；原跨浏览器脚本回归通过；页面错误 0
+- **删除课程复核修正**
+  - 文件：`classflow-cloud.js`、`classflow.js`、`html教材/演示模式.html`、`tests/mock-cloud.js`、`tests/run-tests.js`、`04-详细设计.md`、`05-实施成果/README.md`、`06-测试报告.md`、`08-AI交互过程证明.md`、`CHANGELOG.md`、`时间日志.md`、`05-实施成果/改动差异-相对课程基线.diff`、证据
+  - 原因：验证子代理指出——删除后重建同课程号 `fetchCourses` 返回重复课程；旧会话 `ended` 行在 4 秒延迟清理前会误踢重建的同号课程；空课程/无签到课程无法删除，切换身份不删课；课程目录中的建课行与学生名单分片未清理
+  - 行为：`fetchCourses` 输出按课程号去重；身份携带 `courseCreatedAt`，`ended`/`signin`/`signinAck` 只处理本次建课的消息，`checkCourseActive` 比对建课时间；新增 `deleteCurrentCourse`（空课程/未签到确认后直接删除、切换身份确认后删除并回入口）；`createCourse` 返回带 `created_at` 的建课条目；新增 `purgeCatalogCourse` 清除目录中该课程的建课/结束行与名单分片（保留 `courseDeleted`）
+  - 验证：`node --check` 通过；`npm test` 51/51（新增重建去重与目录清理 2 用例）；Playwright `verify_fixes.py` 通过（空课程删除、结束后 0.25 秒同号重建不被踢、切换身份删除课程；页面错误 0）；`answer_delete.py`、`cross_browser.py` 回归通过；输出追加至 `证据/答题锁与课程删除验证-2026-12-20.txt`
 
 ## 2026-12-11
 
