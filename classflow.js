@@ -11,7 +11,8 @@
   var CTRL_PREFIX = "\u0001CF:";
   var CATALOG_ROOM = "__catalog__";
   var IMPORT_STATUSES = ["正常", "请假"];
-  var PRESENCE_EVERY = 10000, PRESENCE_TTL = 30000;
+  // shortcut: 在线心跳复用 cf_danmaku 作传输；课堂很长时早期签到记录可能超出 hydrateControls 最近 1000 条的扫描窗口，届时应迁移到独立的在线/签到表
+  var PRESENCE_EVERY = 15000, PRESENCE_TTL = 45000;
   var ANSWER_KEY = "isad_classflow_answer_keys_v1";
   var ROSTER_URL = "../%E9%80%89%E8%AF%BE%E5%90%8D%E5%8D%95.json";
   var REPO_FILE = "选课名单.json";
@@ -57,7 +58,8 @@
     rosterView: {filter:"全部", keyword:""},
     xlsxPromise: null,
     githubToken: "",
-    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, currentQMeta:null, dmList:[], ownDmIds:{}, fail:{dm:0, q:0}, degraded:false, seeding:true, running:false, startToken:0, courses:[], coursesKey:"", catalogTimer:null, tickTimer:null, heartbeatTimer:null, presence:{}, signins:{}, ended:false, attendance:null},
+    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, currentQMeta:null, chat:[], ownDmIds:{}, fail:{dm:0, q:0}, degraded:false, seeding:true, running:false, startToken:0, courses:[], coursesKey:"", catalogTimer:null, tickTimer:null, heartbeatTimer:null, presence:{}, signins:{}, ended:false, attendance:null},
+    rosterPublishTimer: null,
     archive: null,
     archiveSeq: 0,
     danmakuPrefs: null,
@@ -691,7 +693,7 @@
         });
         state.roster.更新时间 = (data && data.更新时间) || new Date().toLocaleString("zh-CN");
         saveLocal();
-        publishRosterToCloud();
+        scheduleRosterPublish();
         refreshRosterRows();
         if(!silent) toast("已从仓库载入 " + arr.length + " 人");
         return arr.length;
@@ -926,7 +928,7 @@
           state.roster.学生 = [];
           state.roster.更新时间 = "";
           saveLocal();
-          publishRosterToCloud();
+          scheduleRosterPublish();
           closeModal();
           toast("名单已清空");
         }
@@ -1112,7 +1114,7 @@
     state.roster.学生 = list;
     state.roster.更新时间 = new Date().toLocaleString("zh-CN");
     saveLocal();
-    publishRosterToCloud();
+    scheduleRosterPublish();
     var json = rosterJson();
     downloadJson(json);
     showImportSuccess(v, json);
@@ -1229,6 +1231,7 @@
           state.roster.学生[i].备注 = e.target.value;
           state.roster.更新时间 = new Date().toLocaleString("zh-CN");
           saveLocal();
+          scheduleRosterPublish();
         }
       }
     });
@@ -1241,6 +1244,7 @@
       s.备注 = s.备注 || "";
       state.roster.更新时间 = new Date().toLocaleString("zh-CN");
       saveLocal();
+      scheduleRosterPublish();
       e.target.className = "cf-status cf-s-" + (STATUS_CODE[s.状态] || "other");
       refreshRosterRows();
       toast(s.姓名 + " 已标记为“" + s.状态 + "”");
@@ -1331,10 +1335,17 @@
       return rows;
     });
   }
+  /* 名单分片写入课程目录（__catalog__），不再写进课堂房间，避免被在线心跳挤出读取窗口 */
   function publishRosterToCloud(){
     var id = liveIdentity();
     if(!id || id.role !== "teacher" || !hasCloud() || !state.rosterRoom) return Promise.resolve();
-    var cond = state.roster.学生.map(function(s){ return {s:String(s.学号), n:String(s.姓名), st: s.状态 === "请假" ? "请假" : "正常"}; });
+    if(typeof cloud().sendCatalogControl !== "function") return Promise.resolve();
+    var cond = state.roster.学生.map(function(s){
+      var o = {s:String(s.学号), n:String(s.姓名), st: s.状态 === "请假" ? "请假" : "正常"};
+      var note = trim(s.备注 || "");
+      if(note) o.r = note.slice(0, 40);
+      return o;
+    });
     var json = JSON.stringify(cond);
     var size = 90, chunks = [];
     for(var i = 0; i < json.length; i += size) chunks.push(json.slice(i, i + size));
@@ -1342,9 +1353,17 @@
     var pid = "r" + Date.now() + Math.floor(Math.random() * 1000);
     var p = Promise.resolve();
     chunks.forEach(function(d, idx){
-      p = p.then(function(){ return sendControl({t:"roster", p:pid, i:idx, n:chunks.length, d:d}); });
+      p = p.then(function(){ return cloud().sendCatalogControl({t:"roster", room:id.room, p:pid, i:idx, n:chunks.length, d:d}); });
     });
     return p.catch(function(){});
+  }
+  /* 名单改动（导入/状态/备注）合并后延迟发布一次，避免连续输入产生大量分片 */
+  function scheduleRosterPublish(){
+    if(state.rosterPublishTimer) clearTimeout(state.rosterPublishTimer);
+    state.rosterPublishTimer = setTimeout(function(){
+      state.rosterPublishTimer = null;
+      publishRosterToCloud();
+    }, 600);
   }
   function collectRoomRows(room){
     var all = [], cursor = 0, guard = 0;
@@ -1359,12 +1378,46 @@
     }
     return step();
   }
-  function parseRosterChunks(rows){
+  /* 从最新一条往前翻页读取房间消息（含控制消息），按 id 倒序返回 */
+  function collectRecentRows(room, maxPages){
+    var out = [], cursor = null, pages = 0;
+    function step(){
+      return cloud().fetchDanmakuLatest(room, cursor, 100).then(function(rows){
+        if(!rows || !rows.length) return out;
+        rows.forEach(function(r){
+          out.push(r);
+          var rid = Number(r.id);
+          if(cursor === null || rid < cursor) cursor = rid;
+        });
+        if(rows.length < 100 || ++pages >= (maxPages || 5)) return out;
+        return step();
+      });
+    }
+    return step();
+  }
+  function collectRecentChat(limit, maxPages){
+    var id = liveIdentity();
+    if(!id || !hasCloud() || typeof cloud().fetchDanmakuLatest !== "function") return Promise.resolve(null);
+    return collectRecentRows(id.room, maxPages || 5).then(function(rows){
+      return rows.filter(function(r){ return !isCtrlRow(r); }).slice(0, limit || 100).sort(function(a, b){ return Number(a.id) - Number(b.id); });
+    });
+  }
+  function pushChatRow(row){
+    if(!row || row.id == null) return false;
+    var list = state.live.chat, rid = Number(row.id);
+    for(var i = 0; i < list.length; i++){ if(Number(list[i].id) === rid) return false; }
+    list.push(row);
+    list.sort(function(a, b){ return Number(a.id) - Number(b.id); });
+    if(list.length > 200) list.splice(0, list.length - 200);
+    return true;
+  }
+  function parseRosterChunks(rows, roomId){
     var groups = {}, order = [];
     (rows || []).forEach(function(r){
       if(!isCtrlRow(r)) return;
       var p = ctrlPayload(r);
       if(!p || p.t !== "roster" || !p.p) return;
+      if(roomId && p.room && p.room !== roomId) return;
       if(!groups[p.p]){ groups[p.p] = {total: Number(p.n) || 0, parts:{}}; order.push(p.p); }
       groups[p.p].parts[p.i] = String(p.d == null ? "" : p.d);
     });
@@ -1380,7 +1433,7 @@
         var arr = JSON.parse(str);
         if(!Array.isArray(arr)) continue;
         return arr.map(function(x){
-          return {学号:String(x.s || ""), 姓名:String(x.n || ""), 专业:"", 状态: x.st === "请假" ? "请假" : "正常", 备注:""};
+          return {学号:String(x.s || ""), 姓名:String(x.n || ""), 专业:"", 状态: x.st === "请假" ? "请假" : "正常", 备注:String(x.r || "")};
         }).filter(function(x){ return x.学号; });
       } catch(e){ continue; }
     }
@@ -1389,8 +1442,19 @@
   function resolveCourseRoster(room){
     var local = rosterFor(room);
     if(local && local.学生 && local.学生.length) return Promise.resolve(local.学生);
-    if(!hasCloud() || typeof cloud().fetchRoomDanmaku !== "function") return Promise.resolve([]);
-    return collectRoomRows(room).then(parseRosterChunks).catch(function(){ return []; });
+    if(!hasCloud()) return Promise.resolve([]);
+    var fromCatalog = (typeof cloud().fetchCatalogRows === "function")
+      ? cloud().fetchCatalogRows().then(function(rows){ return parseRosterChunks(rows, room); }).catch(function(){ return []; })
+      : Promise.resolve([]);
+    return fromCatalog.then(function(list){
+      if(list && list.length) return list;
+      if(typeof cloud().fetchRoomDanmaku !== "function") return [];
+      // 兼容旧数据：名单分片曾写在课堂房间内
+      var legacy = (typeof cloud().fetchDanmakuLatest === "function")
+        ? collectRecentRows(room, 10)
+        : collectRoomRows(room);
+      return legacy.then(function(rows){ return parseRosterChunks(rows, room); }).catch(function(){ return []; });
+    });
   }
 
   /* ---------------- 互动入口（教师创建/进入课程；学生选年级课程+学号） ---------------- */
@@ -1458,9 +1522,24 @@
     } else {
       unlockIdentity();
       bindRoster(room, extra.courseName);
-      if(hasRoster()) publishRosterToCloud();
+      if(hasRoster()) scheduleRosterPublish();
     }
     startLiveSync();
+    if(role === "teacher" && !hasRoster()){
+      // 教师在另一台电脑/浏览器登录：从课程目录恢复该课程名单
+      resolveCourseRoster(room).then(function(list){
+        if(!list || !list.length || state.rosterRoom !== room || hasRoster()) return;
+        state.roster.学生 = list.map(function(s, i){
+          return {序号:i + 1, 学号:trim(s.学号), 姓名:trim(s.姓名), 专业:trim(s.专业) || "未填写", 状态:s.状态 === "请假" ? "请假" : "正常", 备注:trim(s.备注 || "")};
+        });
+        state.roster.更新时间 = new Date().toLocaleString("zh-CN");
+        saveLocal();
+        var btn = state.modal && !state.modal.hidden ? state.modal.querySelector('[data-cf-modal="rosterManage"]') : null;
+        if(btn) btn.textContent = "名单管理 / 导入名单（" + state.roster.学生.length + " 人）";
+        if(byId("cfSigninBox")) renderTeacherSignin();
+        toast("已从云端恢复该课程名单（" + state.roster.学生.length + " 人）");
+      }).catch(function(){});
+    }
     openLivePanel();
     toast("已进入课堂：" + name + (extra.courseName ? "（" + extra.courseName + "）" : ""));
   }
@@ -1522,8 +1601,10 @@
     state.live.running = false;
     state.live.lastDm = 0;
     state.live.lastQ = 0;
+    state.live.currentQ = 0;
     state.live.lastQuestion = null;
     state.live.currentQMeta = null;
+    state.live.chat = [];
     if(state.live.dmStop){ state.live.dmStop(); state.live.dmStop = null; }
     if(state.live.qStop){ state.live.qStop(); state.live.qStop = null; }
     if(state.live.heartbeatTimer){ clearInterval(state.live.heartbeatTimer); state.live.heartbeatTimer = null; }
@@ -1548,11 +1629,13 @@
       if(r.id <= state.live.lastDm) return;
       state.live.lastDm = Math.max(state.live.lastDm, r.id);
       if(isCtrlRow(r)){ handleControlRow(r, id); return; }
-      hadChat = true;
+      if(pushChatRow(r)) hadChat = true;
       if(r.visible !== false && !state.live.ownDmIds[r.id]) shoot(r.content);
     });
-    if(id.role === "teacher"){ if(hadChat) refreshTeacherList(); }
-    else if(hadChat) refreshStudentDanmaku();
+    if(hadChat){
+      if(id.role === "teacher") refreshTeacherDmList();
+      else refreshStudentDanmaku();
+    }
   }
   function handleQuestionRows(rows, id){
     if(!rows || !rows.length) return;
@@ -1643,6 +1726,20 @@
       } else renderStudentSignin();
       return;
     }
+    if(p.t === "hideDm"){
+      var hid = Number(p.id);
+      state.live.chat.forEach(function(r){ if(Number(r.id) === hid) r.visible = false; });
+      if(id.role === "teacher") refreshTeacherDmList();
+      else refreshStudentDanmaku();
+      return;
+    }
+    if(p.t === "withdrawQ"){
+      var qid = Number(p.id);
+      if(state.live.currentQ === qid || (state.live.lastQuestion && Number(state.live.lastQuestion.id) === qid)){
+        clearCurrentQuestion("题目已被老师撤回");
+      }
+      return;
+    }
     if(p.t === "ended"){
       state.live.ended = true;
       var cur = liveIdentity();
@@ -1652,7 +1749,11 @@
     }
   }
   function hydrateControls(){
-    collectDanmakuAll().then(function(rows){
+    var cur0 = liveIdentity();
+    var rowsPromise = (hasCloud() && cur0 && typeof cloud().fetchDanmakuLatest === "function")
+      ? collectRecentRows(cur0.room, 10)
+      : collectDanmakuAll();
+    rowsPromise.then(function(rows){
       var endedSeen = false;
       rows.forEach(function(r){
         if(!isCtrlRow(r)) return;
@@ -1924,6 +2025,12 @@
       state.live.running = true;
       startHeartbeat(cur);
       hydrateControls();
+      collectRecentChat(100, 5).then(function(rows){
+        if(token !== state.live.startToken || !rows || !rows.length) return;
+        rows.forEach(pushChatRow);
+        if(cur.role === "teacher") refreshTeacherDmList();
+        else refreshStudentDanmaku();
+      }).catch(function(){});
     });
   }
   function refreshOnVisible(){
@@ -1937,48 +2044,48 @@
     cloud().fetchQuestions(state.live.lastQ).then(function(rows){ handleQuestionRows(rows, id); }).catch(function(){});
   }
   document.addEventListener("visibilitychange", refreshOnVisible);
+  function refreshTeacherDmList(){
+    var box = byId("cfLiveDmList");
+    if(!box) return;
+    var rows = state.live.chat.slice(-100).reverse();
+    box.innerHTML = rows.length ? rows.map(function(r){
+      return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
+        '<span class="cf-dm-text">' + esc(r.content) + "</span>" +
+        (r.visible !== false ? '<button type="button" class="cf-dm-hide" data-hide="' + r.id + '">隐藏</button>' : '<span class="cf-dm-hidden">已隐藏</span>') +
+        "</div>";
+    }).join("") : '<div class="cf-empty">暂无弹幕</div>';
+  }
+  function refreshTeacherQuestions(){
+    var qbox = byId("cfLiveQuestionList");
+    if(!qbox) return;
+    collectQuestionsAll().then(function(all){
+      var rows = all.slice(-100).reverse();
+      qbox.innerHTML = rows.length ? rows.map(function(r){
+        var pq = parseQuestion(r.options);
+        var metaHtml = pq.deadline ? ('<span class="cf-sub cf-q-count" data-deadline="' + pq.deadline + '">' + fmtRemain(pq.deadline) + "</span>") : "";
+        return '<div class="cf-q-row"><b>#' + r.id + " " + esc(r.stem) + "</b>" + metaHtml +
+          '<span class="cf-sub">' + pq.options.map(function(o, i){ return "ABCD"[i] + ". " + esc(o); }).join(" · ") + "</span>" +
+          '<button type="button" class="cf-btn ghost" data-stats="' + r.id + '">答题统计</button>' +
+          '<button type="button" class="cf-btn ghost" data-nonresp="' + r.id + '">未作答名单</button>' +
+          '<button type="button" class="cf-btn ghost" data-withdraw="' + r.id + '">撤回</button></div>';
+      }).join("") : '<div class="cf-empty">暂无已发布题目</div>';
+    }).catch(function(){});
+  }
   function refreshTeacherList(){
     var m = state.modal;
     if(!m || m.hidden) return;
-    var box = byId("cfLiveDmList");
-    if(box){
-      collectDanmakuAll().then(function(all){
-        var rows = chatRows(all).slice(-100).reverse();
-        box.innerHTML = rows.length ? rows.map(function(r){
-          return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
-            '<span class="cf-dm-text">' + esc(r.content) + "</span>" +
-            (r.visible !== false ? '<button type="button" class="cf-dm-hide" data-hide="' + r.id + '">隐藏</button>' : '<span class="cf-dm-hidden">已隐藏</span>') +
-            "</div>";
-        }).join("") : '<div class="cf-empty">暂无弹幕</div>';
-      }).catch(function(){});
-    }
-    var qbox = byId("cfLiveQuestionList");
-    if(qbox){
-      collectQuestionsAll().then(function(all){
-        var rows = all.slice(-100).reverse();
-        qbox.innerHTML = rows.length ? rows.map(function(r){
-          var pq = parseQuestion(r.options);
-          var metaHtml = pq.deadline ? ('<span class="cf-sub cf-q-count" data-deadline="' + pq.deadline + '">' + fmtRemain(pq.deadline) + "</span>") : "";
-          return '<div class="cf-q-row"><b>#' + r.id + " " + esc(r.stem) + "</b>" + metaHtml +
-            '<span class="cf-sub">' + pq.options.map(function(o, i){ return "ABCD"[i] + ". " + esc(o); }).join(" · ") + "</span>" +
-            '<button type="button" class="cf-btn ghost" data-stats="' + r.id + '">答题统计</button>' +
-            '<button type="button" class="cf-btn ghost" data-nonresp="' + r.id + '">未作答名单</button>' +
-            '<button type="button" class="cf-btn ghost" data-withdraw="' + r.id + '">撤回</button></div>';
-        }).join("") : '<div class="cf-empty">暂无已发布题目</div>';
-      }).catch(function(){});
-    }
+    refreshTeacherDmList();
+    refreshTeacherQuestions();
   }
   function refreshStudentDanmaku(){
     var box = byId("cfLiveDmFeed");
     if(!box) return;
-    collectDanmakuAll().then(function(all){
-      var rows = chatRows(all).filter(function(r){ return r.visible !== false; }).slice(-100).reverse();
-      box.innerHTML = rows.length ? rows.map(function(r){
-        var mine = state.live.ownDmIds[r.id];
-        return '<div class="cf-dm-row' + (mine ? " cf-dm-mine" : "") + '"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
-          '<span class="cf-dm-text">' + esc(r.content) + "</span></div>";
-      }).join("") : '<div class="cf-empty">暂无弹幕，发一条试试</div>';
-    }).catch(function(){});
+    var rows = state.live.chat.filter(function(r){ return r.visible !== false; }).slice(-100).reverse();
+    box.innerHTML = rows.length ? rows.map(function(r){
+      var mine = state.live.ownDmIds[r.id];
+      return '<div class="cf-dm-row' + (mine ? " cf-dm-mine" : "") + '"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
+        '<span class="cf-dm-text">' + esc(r.content) + "</span></div>";
+    }).join("") : '<div class="cf-empty">暂无弹幕，发一条试试</div>';
   }
   function startLiveTick(){
     stopLiveTick();
@@ -2043,10 +2150,21 @@
     mb.addEventListener("click", function(e){
       var t = e.target;
       if(t.matches && t.matches("[data-hide]")){
-        cloud().hideDanmaku(t.getAttribute("data-hide")).then(function(){ toast("已隐藏该弹幕"); refreshTeacherList(); }).catch(function(err){ toast(err.message, "warn"); });
+        var hid = Number(t.getAttribute("data-hide"));
+        cloud().hideDanmaku(hid).then(function(){
+          state.live.chat.forEach(function(r){ if(Number(r.id) === hid) r.visible = false; });
+          refreshTeacherDmList();
+          sendControl({t:"hideDm", id:hid}).catch(function(){});
+          toast("已隐藏该弹幕");
+        }).catch(function(err){ toast(err.message, "warn"); });
       }
       if(t.matches && t.matches("[data-withdraw]")){
-        cloud().withdrawQuestion(t.getAttribute("data-withdraw")).then(function(){ toast("题目已撤回"); refreshTeacherList(); }).catch(function(err){ toast(err.message, "warn"); });
+        var wid = Number(t.getAttribute("data-withdraw"));
+        cloud().withdrawQuestion(wid).then(function(){
+          sendControl({t:"withdrawQ", id:wid}).catch(function(){});
+          toast("题目已撤回");
+          refreshTeacherList();
+        }).catch(function(err){ toast(err.message, "warn"); });
       }
       if(t.matches && t.matches("[data-stats]")) showStats(t.getAttribute("data-stats"));
       if(t.matches && t.matches("[data-nonresp]")) showNonResponders(t.getAttribute("data-nonresp"));
@@ -2157,7 +2275,10 @@
     cloud().sendDanmaku(text).then(function(rows){
     var row = rows && rows[0];
     // shortcut: 假设云端返回行 id（SDK 返回 representation）；无 id 时轮询可能重复回显一次
-    if(row && row.id != null) state.live.ownDmIds[row.id] = true;
+    if(row){
+      if(row.id != null) state.live.ownDmIds[row.id] = true;
+      pushChatRow(row);
+    }
     f.value = "";
     var layer = byId("cfDanmaku");
     shoot(text, "own");
@@ -2165,6 +2286,15 @@
     refreshStudentDanmaku();
     f.focus();
   }).catch(function(err){ toast(err.message, "warn"); });
+  }
+  function clearCurrentQuestion(msg){
+    state.live.currentQ = 0;
+    state.live.currentQMeta = null;
+    state.live.lastQuestion = null;
+    var box = byId("cfLiveQuestion");
+    if(box) box.innerHTML = '<div class="cf-empty">' + esc(msg || "题目已被老师撤回") + "</div>";
+    var mb = state.modal && state.modal.querySelector(".cf-modal-body");
+    if(mb) mb.onclick = null;
   }
   function showIncomingQuestion(q){
     var box = byId("cfLiveQuestion");
@@ -2242,8 +2372,11 @@
     state.archiveSeq = token;
     openModal("课堂数据归档", '<p class="cf-sub">正在汇总本堂课数据…</p>', '<button type="button" class="cf-btn ghost" data-cf-modal="archiveCancel">取消</button>');
     var room = id.room;
-    Promise.all([collectDanmakuAll(), collectQuestionsAll()]).then(function(res){
-      var dm = chatRows(res[0]), qs = res[1];
+    var dmPromise = (hasCloud() && typeof cloud().fetchDanmakuLatest === "function")
+      ? collectRecentChat(500, 30).then(function(rows){ return rows || []; })
+      : collectDanmakuAll().then(chatRows);
+    Promise.all([dmPromise, collectQuestionsAll()]).then(function(res){
+      var dm = res[0] || [], qs = res[1];
       return collectAnswersAll(qs).then(function(collected){
         var ans = collected.rows;
         if(collected.failed.length && token === state.archiveSeq){
@@ -2281,7 +2414,7 @@
     }).join("");
     var body =
       '<p class="cf-sub">写入仓库 <code>main</code>：<code>' + esc(archive.base) + "</code>（弹幕 " + dmCount +
-        "、题目 " + qsCount + "、作答 " + ansCount + "）。学号已掩码、昵称已哈希。归档范围为该课堂号下全部已发布题目与弹幕（弹幕最多 1000 条）。</p>" +
+        "、题目 " + qsCount + "、作答 " + ansCount + "）。学号已掩码、昵称已哈希。归档范围为该课堂号下全部已发布题目与最近 500 条弹幕（从最新往前读取）。</p>" +
       (failedIds && failedIds.length
         ? '<p class="cf-sub">⚠ 以下题目作答读取失败，归档不完整：id ' + esc(failedIds.join("、")) + "</p>"
         : "") +

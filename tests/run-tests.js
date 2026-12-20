@@ -534,6 +534,70 @@ function loadClassFlowCloud() {
     eq(list[0].ended, true);
   });
 
+  await test("云端：fetchDanmakuLatest 按房间倒序 + lt 游标取最近消息", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const calls = [];
+    function makeChain() {
+      const q = {};
+      ["select", "eq", "order", "limit", "lt"].forEach((m) => {
+        q[m] = (...args) => { calls.push([m, ...args]); return q; };
+      });
+      q.then = (res, rej) => Promise.resolve({ data: [{ id: 9 }, { id: 8 }] }).then(res, rej);
+      return q;
+    }
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from() { return makeChain(); } } }; } };
+    CFC.setIdentity("student", "T1", "甲");
+    const rows = await CFC.fetchDanmakuLatest("T1", 20, 100);
+    eq(rows.map((r) => r.id), [9, 8]);
+    const has = (m, a, b) => calls.some((c) => c[0] === m && c[1] === a && JSON.stringify(c[2]) === JSON.stringify(b));
+    if (!has("eq", "room", "T1")) throw new Error("未按房间过滤");
+    if (!has("order", "id", { ascending: false })) throw new Error("未按 id 倒序");
+    if (!has("lt", "id", 20)) throw new Error("未使用 lt 游标");
+  });
+
+  await test("目录：名单分片按课程隔离，另一浏览器可恢复名单与状态/备注", async () => {
+    const c = createMockCloud();
+    c.setIdentity("teacher", "2025/C01", "王老师");
+    const c01 = JSON.stringify([{ s: "2503408001", n: "张三", st: "请假", r: "病假" }, { s: "2503408002", n: "李四", st: "正常" }]);
+    await c.sendCatalogControl({ t: "roster", room: "2025/C01", p: "r1", i: 0, n: 2, d: c01.slice(0, 30) });
+    await c.sendCatalogControl({ t: "roster", room: "2025/C01", p: "r1", i: 1, n: 2, d: c01.slice(30) });
+    await c.sendCatalogControl({ t: "roster", room: "2025/C02", p: "r2", i: 0, n: 1, d: JSON.stringify([{ s: "2503408099", n: "王五", st: "正常" }]) });
+    const rows = await c.fetchCatalogRows();
+    const list = CF.parseRosterChunks(rows, "2025/C01");
+    eq(list.map((s) => [s.学号, s.姓名, s.状态, s.备注]), [["2503408001", "张三", "请假", "病假"], ["2503408002", "李四", "正常", ""]]);
+    eq(CF.parseRosterChunks(rows, "2025/C02").map((s) => s.姓名), ["王五"]);
+    c.setIdentity("student", "2025/C01", "张三", { sid: "2503408001" });
+    let rejected = false;
+    try { await c.sendCatalogControl({ t: "roster" }); } catch (e) { rejected = /仅教师/.test(e.message); }
+    eq(rejected, true, "学生不应能写入课程目录");
+  });
+
+  await test("同步：弹幕缓存去重并汇总历史；隐藏/撤回控制消息对其他客户端生效", async () => {
+    const sandbox = loadClassFlowSandbox();
+    const CF = sandbox.window.ClassFlow;
+    const c = createMockCloud({ room: "T1" });
+    c.setIdentity("student", "T1", "甲", { sid: "2503408001" });
+    sandbox.window.ClassFlowCloud = c;
+    const live = CF.getLiveState();
+    live.currentQ = 7;
+    live.lastQuestion = { id: 7, stem: "Q", options: '["A","B"]' };
+    await c.sendDanmaku("来自乙的第一条");
+    CF.startLiveSync();
+    await new Promise((r) => setTimeout(r, 30));
+    eq(live.chat.map((r) => r.content), ["来自乙的第一条"]);
+    c.tables.danmaku.push({ id: 50, room: "T1", content: c.CTRL_PREFIX + JSON.stringify({ t: "hideDm", id: live.chat[0].id }), nickname: "老师", visible: true, created_at: new Date().toISOString() });
+    c.tables.danmaku.push({ id: 51, room: "T1", content: c.CTRL_PREFIX + JSON.stringify({ t: "withdrawQ", id: 7 }), nickname: "老师", visible: true, created_at: new Date().toISOString() });
+    await c.sendDanmaku("第二条");
+    await new Promise((r) => setTimeout(r, 80));
+    eq(live.chat.map((r) => r.content), ["来自乙的第一条", "第二条"], "弹幕未按 id 去重/汇总");
+    eq(live.chat[0].visible, false, "hideDm 未生效");
+    eq([live.currentQ, live.lastQuestion], [0, null], "withdrawQ 未清除当前题");
+    if (live.dmStop) live.dmStop();
+    if (live.qStop) live.qStop();
+    if (live.heartbeatTimer) clearInterval(live.heartbeatTimer);
+  });
+
   await test("mock：故障注入可模拟网络失败", async () => {
     const c = createMockCloud();
     c.setIdentity("student", "T1", "小明");

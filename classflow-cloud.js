@@ -182,6 +182,7 @@
     }).then(unwrap);
   }
   function fetchAnswers(questionId){
+    if(!state.identity || state.identity.role !== "teacher") return Promise.reject(new Error("仅教师可查看答卷"));
     return ensureClient().then(function(c){
       return c.database.from("cf_answers")
         .select("id, question_id, display_name, choice, created_at")
@@ -206,6 +207,45 @@
         .limit(Math.max(1, Math.min(parseInt(limit, 10) || 100, 100)));
     }).then(unwrap);
   }
+  /* 按 id 倒序取最近的消息（id < beforeId 时继续向前翻），用于突破“从头翻前 1000 条”的限制 */
+  function fetchDanmakuLatest(room, beforeId, limit){
+    var r = trim(room) || roomOf();
+    if(!r) return Promise.reject(new Error("缺少课堂号"));
+    var n = Math.max(1, Math.min(parseInt(limit, 10) || 100, 100));
+    var before = parseInt(beforeId, 10) || 0;
+    return ensureClient().then(function(c){
+      var q = c.database.from("cf_danmaku")
+        .select("id, room, content, nickname, visible, created_at")
+        .eq("room", r)
+        .order("id", {ascending:false})
+        .limit(n);
+      if(before > 0) q = q.lt("id", before);
+      return q;
+    }).then(unwrap);
+  }
+  function fetchCatalogRows(){
+    var all = [], cursor = 0, guard = 0;
+    function step(){
+      return fetchRoomDanmaku(CATALOG_ROOM, cursor, 100).then(function(rows){
+        if(!rows || !rows.length) return all;
+        all = all.concat(rows);
+        cursor = rows[rows.length - 1].id;
+        if(rows.length < 100 || ++guard >= 100) return all;
+        return step();
+      });
+    }
+    return step();
+  }
+  /* 教师写入课程目录（建课/结课/按课程分存的名单分片），不与课堂房间里的在线心跳混杂 */
+  function sendCatalogControl(payload){
+    if(!state.identity || state.identity.role !== "teacher") return Promise.reject(new Error("仅教师可写入课程目录"));
+    var content = CTRL_PREFIX + JSON.stringify(payload);
+    return ensureClient().then(function(c){
+      return c.database.from("cf_danmaku").insert({
+        room: CATALOG_ROOM, content: content, nickname: state.identity.nickname || "teacher", visible: true
+      }).select("id");
+    }).then(unwrap);
+  }
   function createCourse(course){
     var grade = trim(course && course.grade), code = trim(course && course.course);
     var name = trim(course && course.name), teacher = trim(course && course.teacher);
@@ -226,17 +266,7 @@
     }).then(unwrap);
   }
   function fetchCourses(){
-    var all = [], cursor = 0, guard = 0;
-    function step(){
-      return fetchRoomDanmaku(CATALOG_ROOM, cursor, 100).then(function(rows){
-        if(!rows || !rows.length) return all;
-        all = all.concat(rows);
-        cursor = rows[rows.length - 1].id;
-        if(rows.length < 100 || ++guard >= 10) return all;
-        return step();
-      });
-    }
-    return step().then(function(rows){
+    return fetchCatalogRows().then(function(rows){
       var seen = {}, ended = {}, out = [];
       rows.forEach(function(r){
         var content = String(r.content || "");
@@ -287,6 +317,9 @@
     submitAnswer: submitAnswer,
     fetchAnswers: fetchAnswers,
     fetchRoomDanmaku: fetchRoomDanmaku,
+    fetchDanmakuLatest: fetchDanmakuLatest,
+    fetchCatalogRows: fetchCatalogRows,
+    sendCatalogControl: sendCatalogControl,
     createCourse: createCourse,
     finishCourse: finishCourse,
     fetchCourses: fetchCourses,

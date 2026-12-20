@@ -2,6 +2,14 @@
 
 记录格式：日期 · 改动文件 · 改动原因 · 验证命令与结果。
 
+## 2026-12-20
+
+- **跨浏览器一致性缺陷修复（BUG-22~25）**
+  - 文件：`classflow-cloud.js`、`classflow.js`、`html教材/演示模式.html`、`tests/mock-cloud.js`、`tests/run-tests.js`、`04-详细设计.md`、`05-实施成果/README.md`、`06-测试报告.md`、`07-部署交付.md`、`09-现场演示脚本.md`、`10-跨电脑联调说明.md`、`08-AI交互过程证明.md`、`时间日志.md`、`CHANGELOG.md`、`05-实施成果/改动差异-相对课程基线.diff`、`05-实施成果/证据/测试输出-2026-12-20.txt`、`05-实施成果/证据/跨浏览器一致性验证-2026-12-20.txt`
+  - 原因：教师撤回题目/隐藏弹幕不通知其他客户端；在线心跳写入 `cf_danmaku` 后各列表只从开始翻前 1000 行（名单分片 600 行），新弹幕、归档与名单分片被挤占不可见；考勤状态/备注只存本机、教师换浏览器无法恢复名单；`fetchAnswers` 无角色校验
+  - 行为：新增 `fetchDanmakuLatest`（倒序 + `lt` 游标）、`sendCatalogControl`、`fetchCatalogRows`；弹幕列表改为 `state.live.chat` 缓存（进入时取最近 100 条，按 id 去重追加，上限 200）；名单分片写入课程目录 `__catalog__`（含状态/备注，600ms 合并重发），学生进入与教师换浏览器进入均从目录恢复；撤回广播 `withdrawQ`、隐藏广播 `hideDm`；归档改为最近 500 条（最多 30 页），`hydrateControls` 改为从最新往前扫 1000 行；心跳 15 秒 / TTL 45 秒；`fetchAnswers` 仅教师可调用
+  - 验证：`node --check classflow.js`、`node --check classflow-cloud.js` 通过；`npm test` 46/46（新增 3 用例，输出见 `05-实施成果/证据/测试输出-2026-12-20.txt`）；Playwright 三标签页实测（`证据/跨浏览器一致性验证-2026-12-20.txt`）：学生清空 localStorage 经课程目录名单分片进入、跨页弹幕互通且不重复、隐藏/撤回约 2 秒内同步、教师新标签从目录恢复 2 人名单；页面错误 0
+
 ## 2026-12-11
 
 - **骨架搭建**

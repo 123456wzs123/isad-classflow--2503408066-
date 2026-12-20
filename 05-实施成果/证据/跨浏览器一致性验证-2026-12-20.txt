@@ -1,0 +1,21 @@
+验证方式：Playwright（Chromium，无头）打开 html教材/演示模式.html（本地 http.server，mock 云通过 BroadcastChannel 在同一浏览器多标签间共享）
+学生页通过 add_init_script 清除 localStorage 名单/身份，强制走课程目录名单分片路径。
+
+输出：
+teacher setup ok
+student A in via catalog roster
+student B in via catalog roster
+danmaku A -> B/teacher ok
+danmaku B -> A/teacher ok
+hide danmaku sync ok
+publish/withdraw question sync ok
+teacher fresh-browser roster restore ok
+page errors: []
+
+检查项：
+1. 教师在课程导入 2 人名单后，两个学生标签页（无本地名单）经课程目录 __catalog__ 名单分片校验进入；
+2. 学生 A 发弹幕 → 学生 B 列表与教师端列表约 2 秒内出现，A 自己列表只出现一次（按 id 去重，不重复回显）；
+3. 学生 B 发弹幕 → 学生 A 与教师端出现；
+4. 教师隐藏 A 的弹幕 → 广播 hideDm，约 2 秒内学生 A 列表不再显示，教师端显示「已隐藏」；
+5. 教师发布限时题 → 学生 A 出现题卡；教师撤回 → 广播 withdrawQ，学生端题卡变为「题目已被老师撤回」且选项按钮清零；
+6. 新开一个清除 localStorage 的教师标签页以同课程同教师姓名进入 → 从课程目录恢复名单（按钮显示 2 人）。

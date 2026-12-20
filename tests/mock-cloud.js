@@ -36,6 +36,7 @@ function createMockCloud(opts) {
   function currentRoom() { return (identity && identity.room) || room; }
 
   return {
+    config: { defaultRoom: room, pollMs: 20 },
     // ---- 身份 ----
     ready: function () { return Promise.resolve(true); },
     getIdentity: function () { return identity; },
@@ -67,6 +68,7 @@ function createMockCloud(opts) {
       return gate("fetchDanmaku").then(function () {
         return tables.danmaku
           .filter(function (r) { return r.room === currentRoom() && r.id > n; })
+          .sort(function (a, b) { return a.id - b.id; })
           .slice(0, Math.min(parseInt(limit, 10) || 50, 100))
           .map(clone);
       });
@@ -156,6 +158,29 @@ function createMockCloud(opts) {
           .filter(function (row) { return row.room === trim(r) && row.id > n; })
           .slice(0, Math.max(1, Math.min(parseInt(limit, 10) || 100, 100)))
           .map(clone);
+      });
+    },
+    fetchDanmakuLatest: function (r, beforeId, limit) {
+      var before = parseInt(beforeId, 10) || 0;
+      return gate("fetchDanmakuLatest").then(function () {
+        return tables.danmaku
+          .filter(function (row) { return row.room === trim(r) && (!before || row.id < before); })
+          .sort(function (a, b) { return b.id - a.id; })
+          .slice(0, Math.max(1, Math.min(parseInt(limit, 10) || 100, 100)))
+          .map(clone);
+      });
+    },
+    sendCatalogControl: function (payload) {
+      return gate("sendCatalogControl").then(function () {
+        if (!identity || identity.role !== "teacher") throw new Error("仅教师可写入课程目录");
+        var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify(payload), nickname: identity.nickname || "teacher", visible: true, created_at: now() };
+        tables.danmaku.push(row);
+        return [clone({ id: row.id })];
+      });
+    },
+    fetchCatalogRows: function () {
+      return gate("fetchCatalogRows").then(function () {
+        return tables.danmaku.filter(function (row) { return row.room === "__catalog__"; }).sort(function (a, b) { return a.id - b.id; }).map(clone);
       });
     },
     createCourse: function (course) {
