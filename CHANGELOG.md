@@ -26,6 +26,12 @@
   - 行为：隐藏弹幕改以 `hideDm` 控制消息为主（本机立即隐藏并广播，`hideDanmaku` 仅尽力同步）；`state.live.hiddenDm` 记录已隐藏 id，`hydrateControls` 回放历史 `hideDm`，发送弹幕动画与归档均按隐藏状态处理
   - 验证：`node --check classflow.js` 通过；`npm test` 52/52（新增后加入客户端回放 hideDm 用例）；两个独立 Chromium 浏览器实例连真实云端全流程 14 步通过（`证据/真实云端双浏览器联调-2026-12-20.txt`）；撤回题目真实云端复测通过；测试课程已清理
 
+- **学生入口空态、教师已有课程管理与归档返回**
+  - 文件：`classflow.js`、`04-详细设计.md`、`05-实施成果/README.md`、`06-测试报告.md`、`08-AI交互过程证明.md`、`时间日志.md`、`CHANGELOG.md`、`05-实施成果/改动差异-相对课程基线.diff`、`05-实施成果/证据/教师课程管理与归档返回验证-2026-12-20.txt`、`05-实施成果/证据/测试输出-2026-12-20.txt`
+  - 原因：学生端在没有已创建课程时应为空（不能出现默认班级/课程）；缺少教师端删除历史课程的入口；归档预览关闭后未返回教师端面板
+  - 行为：教师入口新增「已有课程」列表（`renderTeacherCourseList`）与「删除」按钮（`deleteCourseFromEntry`，确认后写 `courseDeleted` 并尽力清理目录/房间）；归档预览底部按钮改为「返回教师端 | 上传归档」（`liveBack`）；学生入口空目录显示「暂无年级」「暂无课程（请等待教师创建）」
+  - 验证：`node --check classflow.js` 通过；`npm test` 52/52；演示模式 Playwright 实测（`证据/教师课程管理与归档返回验证-2026-12-20.txt`）通过；`cross_browser.py`、`answer_delete.py` 回归通过
+
 ## 2026-12-11
 
 - **骨架搭建**

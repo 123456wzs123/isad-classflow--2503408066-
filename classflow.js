@@ -1370,6 +1370,33 @@
     }).join("") : '<option value="">暂无年级</option>';
     if(prevGrade && seen[prevGrade]) gradeSel.value = prevGrade;
     renderCoursesForGrade();
+    renderTeacherCourseList();
+  }
+  /* 教师入口的已有课程管理：可删除不再使用的课程（写入 courseDeleted 并隐藏，学生端不再显示） */
+  function renderTeacherCourseList(){
+    var box = byId("cfTCourseList");
+    if(!box) return;
+    var courses = activeCourses();
+    box.innerHTML = courses.length ? courses.map(function(c){
+      return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(c.name) + "</span>" +
+        '<span class="cf-dm-text">' + esc(c.grade + "级 · 课程号 " + c.course + " · 教师 " + c.teacher) + "</span>" +
+        '<button type="button" class="cf-dm-hide" data-del-course="' + esc(c.id) + '">删除</button></div>';
+    }).join("") : '<div class="cf-empty">暂无课程（学生端初始为空，教师创建课程后学生才可选择）</div>';
+  }
+  function deleteCourseFromEntry(cid){
+    var c = (state.live.courses || []).filter(function(x){ return x.id === cid; })[0];
+    if(!c) return;
+    if(!confirm("确定删除课程「" + c.name + "」（" + c.grade + "级 · 课程号 " + c.course + "）吗？删除后学生端将不再显示该课程。")) return;
+    var jobs = [];
+    if(typeof cloud().deleteCourse === "function") jobs.push(cloud().deleteCourse({grade:c.grade, course:c.course, teacher:c.teacher}).catch(function(){}));
+    if(typeof cloud().purgeCatalogCourse === "function") jobs.push(cloud().purgeCatalogCourse(cid).catch(function(){}));
+    if(typeof cloud().purgeRoom === "function") jobs.push(cloud().purgeRoom(cid, ["cf_answers", "cf_questions"]).catch(function(){}));
+    Promise.all(jobs).then(function(){
+      state.live.courses = (state.live.courses || []).filter(function(x){ return x.id !== cid; });
+      renderCourseSelects();
+      toast("已删除课程：" + c.name + "（" + cid + "）");
+      refreshCatalog();
+    });
   }
   function renderCoursesForGrade(){
     var gradeSel = byId("cfSGrade"), courseSel = byId("cfSCourse");
@@ -1565,6 +1592,8 @@
         '<label class="cf-field"><span>教师姓名</span><input id="cfTName" type="text" maxlength="20" placeholder="例如：张老师"></label>' +
         '<label class="cf-field"><span>教师口令</span><input id="cfTeacherCode" type="password" autocomplete="off" placeholder="教师演示口令"></label>' +
         '<p class="cf-sub">教师口令仅用于本机切换演示角色，不写入云端、不作安全鉴权。教师先创建/进入课程后才能导入名单。</p>' +
+        '<p class="cf-sub">已有课程（学生端可见；不再使用的课程可删除）：</p>' +
+        '<div id="cfTCourseList" class="cf-live-list"><div class="cf-empty">加载中…</div></div>' +
       '</div>' +
       '<div id="cfStudentGate">' +
         '<label class="cf-field"><span>年级号</span><select id="cfSGrade"></select></label>' +
@@ -1587,6 +1616,14 @@
     role.addEventListener("change", syncRoleGate);
     byId("cfSGrade").addEventListener("change", renderCoursesForGrade);
     byId("cfSCourse").addEventListener("change", updateCourseHint);
+    var entryBody = state.modal ? state.modal.querySelector(".cf-modal-body") : null;
+    if(entryBody){
+      entryBody.addEventListener("click", function(e){
+        var b = e.target.closest ? e.target.closest("[data-del-course]") : null;
+        if(!b) return;
+        deleteCourseFromEntry(b.getAttribute("data-del-course"));
+      });
+    }
     syncRoleGate();
     renderCourseSelects();
     refreshCatalog();
@@ -2609,7 +2646,7 @@
       '<div class="cf-live-list">' + list + "</div>" +
       '<p class="cf-sub" id="cfArchiveStatus">同一课堂同一天再次归档会覆盖同名文件。</p>';
     openModal("归档预览", body,
-      '<button type="button" class="cf-btn ghost" data-cf-modal="close">取消</button>' +
+      '<button type="button" class="cf-btn ghost" data-cf-modal="liveBack">返回教师端</button>' +
       '<button type="button" class="cf-btn" data-cf-modal="archiveUpload">上传归档</button>');
   }
   function performArchiveUpload(){
