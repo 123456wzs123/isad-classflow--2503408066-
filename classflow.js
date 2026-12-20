@@ -59,7 +59,7 @@
     rosterView: {filter:"全部", keyword:""},
     xlsxPromise: null,
     githubToken: "",
-    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, currentQMeta:null, chat:[], ownDmIds:{}, fail:{dm:0, q:0}, degraded:false, seeding:true, running:false, startToken:0, courses:[], coursesKey:"", catalogTimer:null, tickTimer:null, heartbeatTimer:null, presence:{}, signins:{}, ended:false, attendance:null, lastCourseCheck:0},
+    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, currentQMeta:null, chat:[], ownDmIds:{}, hiddenDm:{}, fail:{dm:0, q:0}, degraded:false, seeding:true, running:false, startToken:0, courses:[], coursesKey:"", catalogTimer:null, tickTimer:null, heartbeatTimer:null, presence:{}, signins:{}, ended:false, attendance:null, lastCourseCheck:0},
     rosterPublishTimer: null,
     archive: null,
     archiveSeq: 0,
@@ -1464,6 +1464,7 @@
       return rows.filter(function(r){ return !isCtrlRow(r); }).slice(0, limit || 100).sort(function(a, b){ return Number(a.id) - Number(b.id); });
     });
   }
+  function isHiddenDm(r){ return !!(r && (r.visible === false || state.live.hiddenDm[Number(r.id)])); }
   function pushChatRow(row){
     if(!row || row.id == null) return false;
     var list = state.live.chat, rid = Number(row.id);
@@ -1688,6 +1689,7 @@
     state.live.lastQuestion = null;
     state.live.currentQMeta = null;
     state.live.chat = [];
+    state.live.hiddenDm = {};
     state.live.lastCourseCheck = 0;
     if(state.live.dmStop){ state.live.dmStop(); state.live.dmStop = null; }
     if(state.live.qStop){ state.live.qStop(); state.live.qStop = null; }
@@ -1724,7 +1726,7 @@
       state.live.lastDm = Math.max(state.live.lastDm, r.id);
       if(isCtrlRow(r)){ handleControlRow(r, id); return; }
       if(pushChatRow(r)) hadChat = true;
-      if(r.visible !== false && !state.live.ownDmIds[r.id]) shoot(r.content);
+      if(!isHiddenDm(r) && !state.live.ownDmIds[r.id]) shoot(r.content);
     });
     if(hadChat){
       if(id.role === "teacher") refreshTeacherDmList();
@@ -1843,7 +1845,10 @@
     }
     if(p.t === "hideDm"){
       var hid = Number(p.id);
-      state.live.chat.forEach(function(r){ if(Number(r.id) === hid) r.visible = false; });
+      if(hid){
+        state.live.hiddenDm[hid] = true;
+        state.live.chat.forEach(function(r){ if(Number(r.id) === hid) r.visible = false; });
+      }
       if(id.role === "teacher") refreshTeacherDmList();
       else refreshStudentDanmaku();
       return;
@@ -1878,6 +1883,7 @@
         if(!ctrlMatchesCourse(p, cur)) return;
         if(p.t === "signin") registerSignin(p);
         else if(p.t === "signinAck") registerSigninAck(p, true);
+        else if(p.t === "hideDm" && p.id != null) state.live.hiddenDm[Number(p.id)] = true;
         else if(p.t === "ended") endedSeen = true;
       });
       if(endedSeen){
@@ -1885,8 +1891,8 @@
         forceLeave(cur.role === "student" ? "老师已结束本课程，你已被退出课堂" : "课程已结束，已退出课堂");
         return;
       }
-      if(cur.role === "teacher"){ renderPresence(); renderTeacherSignin(); }
-      else renderStudentSignin();
+      if(cur.role === "teacher"){ renderPresence(); renderTeacherSignin(); refreshTeacherDmList(); }
+      else { renderStudentSignin(); refreshStudentDanmaku(); }
     }).catch(function(){});
   }
   function onlineList(){
@@ -2199,7 +2205,7 @@
     box.innerHTML = rows.length ? rows.map(function(r){
       return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
         '<span class="cf-dm-text">' + esc(r.content) + "</span>" +
-        (r.visible !== false ? '<button type="button" class="cf-dm-hide" data-hide="' + r.id + '">隐藏</button>' : '<span class="cf-dm-hidden">已隐藏</span>') +
+        (!isHiddenDm(r) ? '<button type="button" class="cf-dm-hide" data-hide="' + r.id + '">隐藏</button>' : '<span class="cf-dm-hidden">已隐藏</span>') +
         "</div>";
     }).join("") : '<div class="cf-empty">暂无弹幕</div>';
   }
@@ -2228,7 +2234,7 @@
   function refreshStudentDanmaku(){
     var box = byId("cfLiveDmFeed");
     if(!box) return;
-    var rows = state.live.chat.filter(function(r){ return r.visible !== false; }).slice(-100).reverse();
+    var rows = state.live.chat.filter(function(r){ return !isHiddenDm(r); }).slice(-100).reverse();
     box.innerHTML = rows.length ? rows.map(function(r){
       var mine = state.live.ownDmIds[r.id];
       return '<div class="cf-dm-row' + (mine ? " cf-dm-mine" : "") + '"><span class="cf-dm-nick">' + esc(r.nickname) + "</span>" +
@@ -2300,12 +2306,15 @@
       var t = e.target;
       if(t.matches && t.matches("[data-hide]")){
         var hid = Number(t.getAttribute("data-hide"));
-        cloud().hideDanmaku(hid).then(function(){
-          state.live.chat.forEach(function(r){ if(Number(r.id) === hid) r.visible = false; });
-          refreshTeacherDmList();
-          sendControl({t:"hideDm", id:hid}).catch(function(){});
-          toast("已隐藏该弹幕");
-        }).catch(function(err){ toast(err.message, "warn"); });
+        // 云端 update 可能被 RLS 拒绝（真实环境实测报 row-level security policy），因此以 hideDm 控制消息为主要隐藏手段，update 仅作尽力同步
+        state.live.hiddenDm[hid] = true;
+        state.live.chat.forEach(function(r){ if(Number(r.id) === hid) r.visible = false; });
+        refreshTeacherDmList();
+        cloud().hideDanmaku(hid).catch(function(){ return null; }).then(function(){
+          return sendControl({t:"hideDm", id:hid}).then(function(){
+            toast("已隐藏该弹幕");
+          }).catch(function(err){ toast((err && err.message) || "隐藏失败", "warn"); });
+        });
       }
       if(t.matches && t.matches("[data-withdraw]")){
         var wid = Number(t.getAttribute("data-withdraw"));
@@ -2550,7 +2559,10 @@
       ? collectRecentChat(500, 30).then(function(rows){ return rows || []; })
       : collectDanmakuAll().then(chatRows);
     Promise.all([dmPromise, collectQuestionsAll()]).then(function(res){
-      var dm = res[0] || [], qs = res[1];
+      var dm = (res[0] || []).map(function(r){
+        return state.live.hiddenDm[Number(r.id)] ? Object.assign({}, r, {visible:false}) : r;
+      });
+      var qs = res[1];
       return collectAnswersAll(qs).then(function(collected){
         var ans = collected.rows;
         if(collected.failed.length && token === state.archiveSeq){

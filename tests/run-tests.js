@@ -691,6 +691,26 @@ function loadClassFlowCloud() {
     eq(payloads.filter((p) => p.t === "courseDeleted" && p.id === "G1/C1").length, 1, "删除标记应保留");
   });
 
+  await test("同步：后加入客户端回放 hideDm 隐藏较早弹幕", async () => {
+    const sandbox = loadClassFlowSandbox();
+    const CF = sandbox.window.ClassFlow;
+    const c = createMockCloud({ room: "H/1" });
+    c.setIdentity("teacher", "H/1", "王老师");
+    await c.createCourse({ grade: "H", course: "1", name: "课程", teacher: "王老师" });
+    await c.sendDanmaku("需要隐藏的弹幕");
+    c.tables.danmaku.push({ id: 99, room: "H/1", content: c.CTRL_PREFIX + JSON.stringify({ t: "hideDm", id: 1 }), nickname: "老师", visible: true, created_at: new Date().toISOString() });
+    c.setIdentity("student", "H/1", "乙", { sid: "2503408002" });
+    sandbox.window.ClassFlowCloud = c;
+    CF.startLiveSync();
+    await new Promise((r) => setTimeout(r, 60));
+    const live = CF.getLiveState();
+    eq(live.chat.map((r) => r.content), ["需要隐藏的弹幕"]);
+    eq(live.hiddenDm[1], true, "后加入客户端未回放 hideDm");
+    if (live.dmStop) live.dmStop();
+    if (live.qStop) live.qStop();
+    if (live.heartbeatTimer) clearInterval(live.heartbeatTimer);
+  });
+
   await test("mock：故障注入可模拟网络失败", async () => {
     const c = createMockCloud();
     c.setIdentity("student", "T1", "小明");

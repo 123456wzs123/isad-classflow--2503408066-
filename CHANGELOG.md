@@ -20,6 +20,12 @@
   - 行为：`fetchCourses` 输出按课程号去重；身份携带 `courseCreatedAt`，`ended`/`signin`/`signinAck` 只处理本次建课的消息，`checkCourseActive` 比对建课时间；新增 `deleteCurrentCourse`（空课程/未签到确认后直接删除、切换身份确认后删除并回入口）；`createCourse` 返回带 `created_at` 的建课条目；新增 `purgeCatalogCourse` 清除目录中该课程的建课/结束行与名单分片（保留 `courseDeleted`）
   - 验证：`node --check` 通过；`npm test` 51/51（新增重建去重与目录清理 2 用例）；Playwright `verify_fixes.py` 通过（空课程删除、结束后 0.25 秒同号重建不被踢、切换身份删除课程；页面错误 0）；`answer_delete.py`、`cross_browser.py` 回归通过；输出追加至 `证据/答题锁与课程删除验证-2026-12-20.txt`
 
+- **真实云端双浏览器联调与隐藏弹幕修正**
+  - 文件：`classflow.js`、`tests/run-tests.js`、`04-详细设计.md`、`05-实施成果/README.md`、`06-测试报告.md`、`08-AI交互过程证明.md`、`时间日志.md`、`CHANGELOG.md`、`05-实施成果/改动差异-相对课程基线.diff`、`05-实施成果/证据/真实云端双浏览器联调-2026-12-20.txt`、`05-实施成果/证据/测试输出-2026-12-20.txt`
+  - 原因：真实云端实测发现 `cf_danmaku` 的 UPDATE 被 RLS 拒绝（row-level security policy），隐藏弹幕依赖 `hideDanmaku` 更新导致真实环境无效；同时实测确认匿名角色无 DELETE 权限
+  - 行为：隐藏弹幕改以 `hideDm` 控制消息为主（本机立即隐藏并广播，`hideDanmaku` 仅尽力同步）；`state.live.hiddenDm` 记录已隐藏 id，`hydrateControls` 回放历史 `hideDm`，发送弹幕动画与归档均按隐藏状态处理
+  - 验证：`node --check classflow.js` 通过；`npm test` 52/52（新增后加入客户端回放 hideDm 用例）；两个独立 Chromium 浏览器实例连真实云端全流程 14 步通过（`证据/真实云端双浏览器联调-2026-12-20.txt`）；撤回题目真实云端复测通过；测试课程已清理
+
 ## 2026-12-11
 
 - **骨架搭建**

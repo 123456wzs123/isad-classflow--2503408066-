@@ -1,0 +1,29 @@
+验证方式：Playwright 启动两个独立的 Chromium 浏览器实例（独立进程与存储），均访问 http://localhost:8000/html教材/index.html 连接真实 WorkBuddy 云端；
+测试课程：TST/M58138（随后连同前期失败尝试遗留的测试课程 L57377/L57426/M57552/M57839/M57996/M58138 一并通过结束课程清理）。
+
+实测输出（live2.py）：
+PASS 1 教师建课进入
+PASS 2 教师导入名单
+PASS 3 学生端进入(目录名单校验)
+PASS 4 在线人数（在线 1 人）
+PASS 5 弹幕互通（学生发送 → 教师/学生端同时出现，不重复）
+PASS 6 隐藏弹幕同步（hide toast「已隐藏该弹幕」；直接调用 hideDanmaku 返回 ERR:new row violates row-level security policy for table "cf_danmaku"）
+PASS 7 签到（学生点击 → 教师端已签到 1）
+PASS 8 发题+单次作答锁定（全部选项禁用、已选高亮）
+PASS 9 真实云端重复作答拒绝：「你已提交过本题答案，不能重复作答或修改」
+PASS 10 答题统计（共 1 份作答、正确率 100%、未作答 1 人：李四）
+PASS 11 归档预览（classroom-data/TST_M58138/2026-12-20/，弹幕 1、题目 1、作答 1）
+PASS 12 结束课程+学生退出（考勤 已签到 1 / 缺勤 1；学生端被强制退出、锁清除）
+PASS 13 云端残留检查：catalog rows left for room: ['course', 'roster', 'courseEnded', 'courseDeleted']；room danmaku rows left: 7（云端匿名角色 DELETE 被 RLS 拒绝，物理删除未生效，仅目录标记隐藏）
+PASS 14 同课程号重建成功，名单「（0 人）」
+
+撤回测试（withdraw_and_cleanup.py）：
+withdraw toast: '题目已撤回'
+student question box after withdraw: '题目已被老师撤回'
+teacher question list has withdraw btn count: 0
+
+结论：
+- 真实云端两独立浏览器下建课/名单校验进入/在线/弹幕/隐藏/签到/发题/单次作答/重复拒绝/统计/归档预览/结束退出/重建全部通过。
+- 发现并修复：真实云端 cf_danmaku 的 UPDATE 被 RLS 拒绝（row-level security policy），原隐藏弹幕依赖 update 因而失败；改为以 hideDm 控制消息为主（本地立即隐藏 + 广播），update 仅尽力同步，后加入客户端由 hydrateControls 回放 hideDm 历史。
+- 残余限制：真实云端匿名角色无 UPDATE cf_danmaku / DELETE 权限，隐藏结果不落到行本身、deleteCourse 后的云端旧行（含目录名单分片）物理上仍残留，仅靠目录标记隐藏；cf_questions 的 UPDATE（撤回）实测可用。
+- UX 小缺口：关闭归档预览弹窗后不自动回到教师端面板，需再点悬浮条「互动」。
