@@ -1,0 +1,17 @@
+验证方式：Playwright（Chromium，无头）打开 html教材/演示模式.html（本地 http.server + BroadcastChannel mock 多标签共享）
+
+输出：
+single-answer lock ok: 你已提交过本题答案，不能重复作答或修改
+course delete + student kick ok
+recreate same course code ok: 名单管理 / 导入名单（0 人）
+page errors: []
+
+检查项：
+1. 教师发布题目 → 学生选 A 提交 → 三个选项立即全部禁用、已选 A 高亮并显示「每题只能作答一次，不能重复提交或修改」；
+2. 关闭并重新打开学生面板 → 仍为已提交锁定态（本机 answered 缓存 + 云端 submitAnswer 重复校验）；
+3. 直接对 mock 再次 submitAnswer 同一题 → 返回「你已提交过本题答案，不能重复作答或修改」；
+4. 教师发布签到后点「结束课程并生成考勤名单（退出并删除课程）」→ 考勤弹窗出现；本机名单缓存中 2025/C01 已删除；
+5. 学生端收到结束/目录删除后约 5 秒内被强制退出（sessionStorage 锁定清除、学生面板关闭）；
+6. 学生入口刷新课程列表不再出现该课程；
+7. 教师以同一年级号/课程号重新建课成功，名单为空（0 人），旧名单分片不再恢复；
+8. 回归：跨浏览器弹幕互通、隐藏/撤回、教师换浏览器恢复名单脚本（cross_browser.py）仍全部通过。

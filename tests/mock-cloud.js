@@ -201,6 +201,29 @@ function createMockCloud(opts) {
         return [clone(row)];
       });
     },
+    deleteCourse: function (course) {
+      return gate("deleteCourse").then(function () {
+        var id = trim(course.grade) + "/" + trim(course.course);
+        tables.courses = tables.courses.filter(function (c) { return c.id !== id; });
+        var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify({ t: "courseDeleted", id: id }), nickname: trim(course.teacher || "teacher"), visible: true, created_at: now() };
+        tables.danmaku.push(row);
+        return [clone(row)];
+      });
+    },
+    purgeRoom: function (r, list) {
+      return gate("purgeRoom").then(function () {
+        var room = trim(r);
+        var map = { "cf_answers": "answers", "cf_questions": "questions", "cf_danmaku": "danmaku" };
+        var removed = 0;
+        (list && list.length ? list : Object.keys(map)).forEach(function (t) {
+          var key = map[t]; if (!key) return;
+          var before = tables[key].length;
+          tables[key] = tables[key].filter(function (row) { return row.room !== room; });
+          removed += before - tables[key].length;
+        });
+        return [removed];
+      });
+    },
     fetchCourses: function () {
       return gate("fetchCourses").then(function () { return tables.courses.map(function (c) { var x = clone(c); if (x.ended === undefined) x.ended = false; return x; }); });
     },

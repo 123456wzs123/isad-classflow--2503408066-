@@ -576,8 +576,10 @@ function loadClassFlowCloud() {
   await test("同步：弹幕缓存去重并汇总历史；隐藏/撤回控制消息对其他客户端生效", async () => {
     const sandbox = loadClassFlowSandbox();
     const CF = sandbox.window.ClassFlow;
-    const c = createMockCloud({ room: "T1" });
-    c.setIdentity("student", "T1", "甲", { sid: "2503408001" });
+    const c = createMockCloud({ room: "T/1" });
+    c.setIdentity("teacher", "T/1", "王老师");
+    await c.createCourse({ grade: "T", course: "1", name: "课程", teacher: "王老师" });
+    c.setIdentity("student", "T/1", "甲", { sid: "2503408001" });
     sandbox.window.ClassFlowCloud = c;
     const live = CF.getLiveState();
     live.currentQ = 7;
@@ -586,8 +588,8 @@ function loadClassFlowCloud() {
     CF.startLiveSync();
     await new Promise((r) => setTimeout(r, 30));
     eq(live.chat.map((r) => r.content), ["来自乙的第一条"]);
-    c.tables.danmaku.push({ id: 50, room: "T1", content: c.CTRL_PREFIX + JSON.stringify({ t: "hideDm", id: live.chat[0].id }), nickname: "老师", visible: true, created_at: new Date().toISOString() });
-    c.tables.danmaku.push({ id: 51, room: "T1", content: c.CTRL_PREFIX + JSON.stringify({ t: "withdrawQ", id: 7 }), nickname: "老师", visible: true, created_at: new Date().toISOString() });
+    c.tables.danmaku.push({ id: 50, room: "T/1", content: c.CTRL_PREFIX + JSON.stringify({ t: "hideDm", id: live.chat[0].id }), nickname: "老师", visible: true, created_at: new Date().toISOString() });
+    c.tables.danmaku.push({ id: 51, room: "T/1", content: c.CTRL_PREFIX + JSON.stringify({ t: "withdrawQ", id: 7 }), nickname: "老师", visible: true, created_at: new Date().toISOString() });
     await c.sendDanmaku("第二条");
     await new Promise((r) => setTimeout(r, 80));
     eq(live.chat.map((r) => r.content), ["来自乙的第一条", "第二条"], "弹幕未按 id 去重/汇总");
@@ -596,6 +598,57 @@ function loadClassFlowCloud() {
     if (live.dmStop) live.dmStop();
     if (live.qStop) live.qStop();
     if (live.heartbeatTimer) clearInterval(live.heartbeatTimer);
+  });
+
+  await test("云端：同一学生对同一题重复作答/改答被拒绝", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const inserted = [];
+    let readRows = [];
+    const fake = { database: { from(table) { return {
+      select() { const q = {}; q.eq = () => q; q.limit = () => q; q.then = (res, rej) => Promise.resolve({ data: readRows.slice() }).then(res, rej); return q; },
+      insert(payload) { inserted.push({ table, payload }); return { select() { return Promise.resolve({ data: [{ id: inserted.length, question_id: payload.question_id, choice: payload.choice }] }); } }; }
+    }; } } };
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return fake; } };
+    CFC.setIdentity("student", "T1", "小明", { sid: "2503408001" });
+    const ok = await CFC.submitAnswer(5, 1);
+    eq(ok[0].choice, 1);
+    eq(inserted.length, 1);
+    readRows = [{ id: 1, display_name: "小明（2503408001）" }];
+    let rejected = false;
+    try { await CFC.submitAnswer(5, 0); } catch (e) { rejected = /已提交/.test(e.message); }
+    eq(rejected, true, "重复作答未被拒绝");
+    eq(inserted.length, 1, "重复作答不应再插入");
+  });
+
+  await test("mock：删除课程后目录不再返回，云端课堂数据被清理", async () => {
+    const c = createMockCloud();
+    c.setIdentity("teacher", "G1/C1", "某老师");
+    await c.createCourse({ grade: "G1", course: "C1", name: "课程", teacher: "某老师" });
+    await c.sendDanmaku("hi");
+    await c.publishQuestion({ stem: "Q", options: ["A", "B"], answer_index: 0 });
+    c.setIdentity("student", "G1/C1", "小明");
+    await c.submitAnswer(1, 0);
+    c.setIdentity("teacher", "G1/C1", "某老师");
+    await c.deleteCourse({ grade: "G1", course: "C1", teacher: "某老师" });
+    await c.purgeRoom("G1/C1");
+    eq(await c.fetchCourses(), []);
+    eq((await c.fetchDanmakuLatest("G1/C1", 0, 100)).length, 0);
+    eq((await c.fetchQuestions(0)).length, 0);
+    eq((await c.fetchAnswers(1)).length, 0);
+    c.setIdentity("teacher", "G1/C1", "某老师");
+    await c.createCourse({ grade: "G1", course: "C1", name: "新课", teacher: "某老师" });
+    eq((await c.fetchCourses()).map((x) => x.name), ["新课"]);
+  });
+
+  await test("名单分片：乱序行按 id 排序后仍取最近一次名单；完整状态可恢复", async () => {
+    const oldData = JSON.stringify([{ s: "2503408001", n: "张三", st: "正常" }]);
+    const newData = JSON.stringify([{ s: "2503408001", n: "张三", st: "迟到", r: "塞车" }]);
+    const rows = [
+      { id: 1, content: "\u0001CF:" + JSON.stringify({ t: "roster", p: "old", i: 0, n: 1, d: oldData }) },
+      { id: 2, content: "\u0001CF:" + JSON.stringify({ t: "roster", p: "new", i: 0, n: 1, d: newData }) }
+    ].reverse();
+    eq(CF.parseRosterChunks(rows).map((s) => [s.状态, s.备注]), [["迟到", "塞车"]]);
   });
 
   await test("mock：故障注入可模拟网络失败", async () => {

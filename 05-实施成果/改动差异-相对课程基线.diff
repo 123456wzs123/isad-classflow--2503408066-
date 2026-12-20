@@ -1,5 +1,5 @@
 diff --git a/classflow-cloud.js b/classflow-cloud.js
-index 544001f..9145320 100644
+index 544001f..8a5203b 100644
 --- a/classflow-cloud.js
 +++ b/classflow-cloud.js
 @@ -9,7 +9,7 @@
@@ -73,25 +73,40 @@ index 544001f..9145320 100644
        explanation: trim(q.explanation || "").slice(0, 500),
        published: true,
        updated_at: new Date().toISOString()
-@@ -156,14 +174,15 @@
+@@ -156,14 +174,27 @@
      if(!state.identity) return Promise.reject(new Error("请先进入课堂"));
      var qid = parseInt(questionId, 10);
      var idx = parseInt(choice, 10);
 -    if(!qid || idx < 0) return Promise.reject(new Error("作答无效"));
 +    if(!qid || !(idx >= 0)) return Promise.reject(new Error("作答无效"));
++    var room = roomOf(), display = answerName(state.identity);
++    // shortcut: 先查后插，无法防并发双提交（表无唯一约束）；需要服务端唯一索引才能彻底保证
      return ensureClient().then(function(c){
-       return c.database.from("cf_answers").insert({
+-      return c.database.from("cf_answers").insert({
 -        question_id: qid, room: roomOf(), display_name: state.identity.nickname, choice: idx
-+        question_id: qid, room: roomOf(), display_name: answerName(state.identity), choice: idx
-       }).select("id, question_id, choice, created_at");
-     }).then(unwrap);
+-      }).select("id, question_id, choice, created_at");
+-    }).then(unwrap);
++      return c.database.from("cf_answers")
++        .select("id, display_name")
++        .eq("room", room)
++        .eq("question_id", qid)
++        .limit(500);
++    }).then(unwrap).then(function(rows){
++      var mine = (rows || []).some(function(r){ return trim(r.display_name) === display; });
++      if(mine) throw new Error("你已提交过本题答案，不能重复作答或修改");
++      return ensureClient().then(function(c){
++        return c.database.from("cf_answers").insert({
++          question_id: qid, room: room, display_name: display, choice: idx
++        }).select("id, question_id, choice, created_at");
++      }).then(unwrap);
++    });
    }
    function fetchAnswers(questionId){
 +    if(!state.identity || state.identity.role !== "teacher") return Promise.reject(new Error("仅教师可查看答卷"));
      return ensureClient().then(function(c){
        return c.database.from("cf_answers")
          .select("id, question_id, display_name, choice, created_at")
-@@ -174,12 +193,106 @@
+@@ -174,12 +205,129 @@
      }).then(unwrap);
    }
  
@@ -169,20 +184,43 @@ index 544001f..9145320 100644
 +  }
 +  function fetchCourses(){
 +    return fetchCatalogRows().then(function(rows){
-+      var seen = {}, ended = {}, out = [];
++      var map = {}, order = [];
 +      rows.forEach(function(r){
 +        var content = String(r.content || "");
 +        if(content.indexOf(CTRL_PREFIX) !== 0) return;
 +        var p;
 +        try { p = JSON.parse(content.slice(CTRL_PREFIX.length)); } catch(e){ return; }
 +        if(!p || !p.id) return;
-+        if(p.t === "courseEnded"){ ended[p.id] = true; return; }
-+        if(p.t !== "course" || seen[p.id]) return;
-+        seen[p.id] = true;
-+        out.push({id: p.id, grade: p.grade, course: p.course, name: p.name, teacher: p.teacher, created_at: p.created_at || ""});
++        if(p.t === "courseDeleted"){ delete map[p.id]; return; }
++        if(p.t === "courseEnded"){ if(map[p.id]) map[p.id].ended = true; return; }
++        if(p.t !== "course" || map[p.id]) return;
++        map[p.id] = {id: p.id, grade: p.grade, course: p.course, name: p.name, teacher: p.teacher, created_at: p.created_at || "", ended: false};
++        order.push(p.id);
 +      });
-+      out.forEach(function(c){ c.ended = !!ended[c.id]; });
-+      return out;
++      return order.filter(function(id){ return !!map[id]; }).map(function(id){ return map[id]; });
++    });
++  }
++  function deleteCourse(course){
++    var grade = trim(course && course.grade), code = trim(course && course.course);
++    if(!grade || !code) return Promise.reject(new Error("课程信息不完整"));
++    var content = CTRL_PREFIX + JSON.stringify({t:"courseDeleted", id: grade + "/" + code, deleted_at: new Date().toISOString()});
++    return ensureClient().then(function(c){
++      return c.database.from("cf_danmaku").insert({
++        room: CATALOG_ROOM, content: content, nickname: trim((course && course.teacher) || "teacher"), visible: true
++      }).select("id");
++    }).then(unwrap);
++  }
++  /* 删除该课堂号下的云端数据（默认三表；某表无权限删除时忽略，不影响其他表） */
++  function purgeRoom(room, tables){
++    var r = trim(room);
++    if(!r) return Promise.resolve([]);
++    var list = (tables && tables.length) ? tables : ["cf_answers", "cf_questions", "cf_danmaku"];
++    return ensureClient().then(function(c){
++      return Promise.all(list.map(function(t){
++        return Promise.resolve().then(function(){
++          return c.database.from(t).delete().eq("room", r);
++        }).then(unwrap).catch(function(){ return []; });
++      }));
 +    });
 +  }
 +
@@ -202,7 +240,7 @@ index 544001f..9145320 100644
      }
      run();
      timer = setInterval(run, ms || CFG.pollMs);
-@@ -203,6 +316,13 @@
+@@ -203,6 +351,15 @@
      withdrawQuestion: withdrawQuestion,
      submitAnswer: submitAnswer,
      fetchAnswers: fetchAnswers,
@@ -212,15 +250,17 @@ index 544001f..9145320 100644
 +    sendCatalogControl: sendCatalogControl,
 +    createCourse: createCourse,
 +    finishCourse: finishCourse,
++    deleteCourse: deleteCourse,
++    purgeRoom: purgeRoom,
 +    fetchCourses: fetchCourses,
      poll: poll
    };
  })();
 diff --git a/classflow.js b/classflow.js
-index 9c28d43..6f945a0 100644
+index 9c28d43..41d0ac6 100644
 --- a/classflow.js
 +++ b/classflow.js
-@@ -6,13 +6,20 @@
+@@ -6,13 +6,21 @@
  (function(){
    "use strict";
  
@@ -234,6 +274,7 @@ index 9c28d43..6f945a0 100644
 +  // shortcut: 在线心跳复用 cf_danmaku 作传输；课堂很长时早期签到记录可能超出 hydrateControls 最近 1000 条的扫描窗口，届时应迁移到独立的在线/签到表
 +  var PRESENCE_EVERY = 15000, PRESENCE_TTL = 45000;
 +  var ANSWER_KEY = "isad_classflow_answer_keys_v1";
++  var ANSWERED_KEY = "isad_classflow_answered_v1";
    var ROSTER_URL = "../%E9%80%89%E8%AF%BE%E5%90%8D%E5%8D%95.json";
    var REPO_FILE = "选课名单.json";
    var XLSX_LIB = "../vendor/xlsx.full.min.js";
@@ -244,7 +285,7 @@ index 9c28d43..6f945a0 100644
    var GH_BRANCH = "main";
    var GH_TOKEN_KEY = "isad_classflow_github_token_v1";
    var STATUS = ["正常", "请假", "缺勤", "迟到", "早退", "其他"];
-@@ -24,6 +31,22 @@
+@@ -24,6 +32,22 @@
      "第 1—9 章实验共用同一项目主线",
      "记得保存学习进度与练习证据"
    ];
@@ -267,12 +308,12 @@ index 9c28d43..6f945a0 100644
  
    var state = {
      roster: {课程:"信息系统分析与设计", 更新时间:"", 学生:[]},
-@@ -35,7 +58,14 @@
+@@ -35,7 +59,14 @@
      rosterView: {filter:"全部", keyword:""},
      xlsxPromise: null,
      githubToken: "",
 -    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, dmList:[]}
-+    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, currentQMeta:null, chat:[], ownDmIds:{}, fail:{dm:0, q:0}, degraded:false, seeding:true, running:false, startToken:0, courses:[], coursesKey:"", catalogTimer:null, tickTimer:null, heartbeatTimer:null, presence:{}, signins:{}, ended:false, attendance:null},
++    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, lastQuestion:null, currentQMeta:null, chat:[], ownDmIds:{}, fail:{dm:0, q:0}, degraded:false, seeding:true, running:false, startToken:0, courses:[], coursesKey:"", catalogTimer:null, tickTimer:null, heartbeatTimer:null, presence:{}, signins:{}, ended:false, attendance:null, lastCourseCheck:0},
 +    rosterPublishTimer: null,
 +    archive: null,
 +    archiveSeq: 0,
@@ -283,7 +324,7 @@ index 9c28d43..6f945a0 100644
    };
  
    function cloud(){ return window.ClassFlowCloud || null; }
-@@ -129,11 +159,12 @@
+@@ -129,11 +160,12 @@
      });
    }
    function parseRosterText(text){
@@ -300,7 +341,7 @@ index 9c28d43..6f945a0 100644
        catch(e){ throw new Error("JSON 解析失败：" + e.message); }
        var arr = normalizeData(data);
        if(!arr.length) throw new Error("JSON 中没有读到学生记录");
-@@ -142,23 +173,29 @@
+@@ -142,23 +174,29 @@
          header: keys,
          rows: arr.map(function(s){ return keys.map(function(k){ return s[k] || ""; }); }),
          hasHeader: true,
@@ -334,7 +375,7 @@ index 9c28d43..6f945a0 100644
    }
    function guessMapping(parsed){
      var g = {};
-@@ -183,17 +220,317 @@
+@@ -183,17 +221,366 @@
      return g;
    }
  
@@ -474,6 +515,55 @@ index 9c28d43..6f945a0 100644
 +    if(!roomMap || roomMap[String(qid)] === undefined) return -1;
 +    var n = parseInt(roomMap[String(qid)], 10);
 +    return n >= 0 ? n : -1;
++  }
++  /* ---------------- 学生已作答记录（本机缓存，云端 submitAnswer 另有重复校验） ---------------- */
++  function loadAnswered(){
++    try {
++      var obj = JSON.parse(localStorage.getItem(ANSWERED_KEY) || "{}");
++      return obj && typeof obj === "object" ? obj : {};
++    } catch(e){ return {}; }
++  }
++  function answeredKeyOf(id){ return (id.room || "") + "|" + (id.sid || id.nickname || ""); }
++  function answeredChoice(id, qid){
++    if(!id) return null;
++    var m = loadAnswered()[answeredKeyOf(id)];
++    if(!m || m[String(qid)] === undefined) return null;
++    var n = parseInt(m[String(qid)], 10);
++    return n === n ? n : null;
++  }
++  function rememberAnswered(id, qid, choice){
++    if(!id) return;
++    var all = loadAnswered(), k = answeredKeyOf(id);
++    if(!all[k] || typeof all[k] !== "object") all[k] = {};
++    all[k][String(qid)] = parseInt(choice, 10);
++    try { localStorage.setItem(ANSWERED_KEY, JSON.stringify(all)); } catch(e){}
++  }
++  function clearAnsweredForRoom(room){
++    if(!room) return;
++    var all = loadAnswered(), hit = false;
++    Object.keys(all).forEach(function(k){
++      if(k.indexOf(room + "|") === 0){ delete all[k]; hit = true; }
++    });
++    if(hit){ try { localStorage.setItem(ANSWERED_KEY, JSON.stringify(all)); } catch(e){} }
++  }
++  /* 课程结束/删除后清理本机残留（名单、答案键、作答记录） */
++  function clearLocalCourse(room){
++    if(!room) return;
++    var map = allRosters();
++    if(map && map[room]){
++      delete map[room];
++      try { localStorage.setItem(ROSTERS_KEY, JSON.stringify(map)); } catch(e){}
++    }
++    var keys = loadAnswerKeys();
++    if(keys && keys[room]){
++      delete keys[room];
++      try { localStorage.setItem(ANSWER_KEY, JSON.stringify(keys)); } catch(e){}
++    }
++    clearAnsweredForRoom(room);
++    if(state.rosterRoom === room){
++      state.rosterRoom = "";
++      state.roster = {课程:"信息系统分析与设计", 更新时间:"", 学生:[]};
++    }
 +  }
 +
 +  /* ---------------- 答题统计（纯逻辑，供 UI 与测试） ---------------- */
@@ -659,7 +749,7 @@ index 9c28d43..6f945a0 100644
        return true;
      } catch(e){
        toast("本机存储不可用，状态可能无法保留", "warn");
-@@ -201,6 +538,15 @@
+@@ -201,6 +588,15 @@
      }
    }
    function hasRoster(){ return state.roster.学生.length > 0; }
@@ -675,7 +765,7 @@ index 9c28d43..6f945a0 100644
    function rosterJson(){
      return JSON.stringify({
        课程: state.roster.课程 || "信息系统分析与设计",
-@@ -286,6 +632,7 @@
+@@ -286,6 +682,7 @@
    }
    function saveToRepo(forcePick){
      var text = rosterJson();
@@ -683,7 +773,7 @@ index 9c28d43..6f945a0 100644
      if(!hasRoster()){ openImport(); return; }
      if(!window.showDirectoryPicker){
        downloadJson(text);
-@@ -328,6 +675,7 @@
+@@ -328,6 +725,7 @@
      return state.xlsxPromise;
    }
    function loadFromRepo(silent){
@@ -691,7 +781,7 @@ index 9c28d43..6f945a0 100644
      return fetch(ROSTER_URL + "?t=" + Date.now(), {cache:"no-store"})
        .then(function(r){ if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
        .then(function(data){
-@@ -345,6 +693,7 @@
+@@ -345,6 +743,7 @@
          });
          state.roster.更新时间 = (data && data.更新时间) || new Date().toLocaleString("zh-CN");
          saveLocal();
@@ -699,7 +789,7 @@ index 9c28d43..6f945a0 100644
          refreshRosterRows();
          if(!silent) toast("已从仓库载入 " + arr.length + " 人");
          return arr.length;
-@@ -374,9 +723,11 @@
+@@ -374,9 +773,11 @@
        "Content-Type": "application/json"
      };
    }
@@ -714,7 +804,7 @@ index 9c28d43..6f945a0 100644
        .then(function(r){
          if(r.status === 200) return r.json().then(function(j){ return j.sha || null; });
          if(r.status === 404) return null;
-@@ -385,10 +736,10 @@
+@@ -385,10 +786,10 @@
          throw new Error("HTTP " + r.status);
        });
    }
@@ -728,7 +818,7 @@ index 9c28d43..6f945a0 100644
        method:"PUT", headers:ghHeaders(token), body:JSON.stringify(payload)
      }).then(function(r){
        return r.json().then(function(j){
-@@ -405,7 +756,7 @@
+@@ -405,7 +806,7 @@
    function openUploadModal(){
      var token = getToken();
      var body =
@@ -737,7 +827,7 @@ index 9c28d43..6f945a0 100644
        '<label class="cf-field"><span>GitHub Personal Access Token</span>' +
          '<input type="password" id="cfToken" autocomplete="off" spellcheck="false" placeholder="ghp_… 或 github_pat_…" value="' + esc(token) + '">' +
        '</label>' +
-@@ -428,17 +779,20 @@
+@@ -428,17 +829,20 @@
        else sessionStorage.removeItem(GH_TOKEN_KEY);
      } catch(e){}
      var status = byId("cfUploadStatus");
@@ -759,7 +849,7 @@ index 9c28d43..6f945a0 100644
        var msg = (e && e.message) || "未知错误";
        if(msg.indexOf("fetch") > -1 || msg.indexOf("Failed") > -1) msg = "网络请求失败，请检查网络后重试";
        status.textContent = "上传失败：" + msg;
-@@ -474,25 +828,17 @@
+@@ -474,25 +878,17 @@
        dock.classList.toggle("open", open);
        this.setAttribute("aria-expanded", String(open));
        this.setAttribute("aria-label", (open ? "收起" : "展开") + " ClassFlow 课堂工具");
@@ -787,7 +877,7 @@ index 9c28d43..6f945a0 100644
      });
    }
  
-@@ -538,41 +884,51 @@
+@@ -538,41 +934,51 @@
        var a = b.getAttribute("data-cf-modal");
        if(a === "close") closeModal();
        else if(a === "liveEnter") enterLive();
@@ -856,7 +946,7 @@ index 9c28d43..6f945a0 100644
            closeModal();
            toast("名单已清空");
          }
-@@ -583,6 +939,7 @@
+@@ -583,6 +989,7 @@
      if(mb) mb.addEventListener("click", handle);
    }
    function openModal(title, bodyHtml, footHtml){
@@ -864,7 +954,7 @@ index 9c28d43..6f945a0 100644
      var m = ensureModal();
      state.lastFocus = document.activeElement;
      m.querySelector(".cf-modal-title").textContent = title;
-@@ -600,15 +957,31 @@
+@@ -600,15 +1007,31 @@
    }
    function closeModal(){
      if(!state.modal || state.modal.hidden) return;
@@ -897,7 +987,7 @@ index 9c28d43..6f945a0 100644
        '<p class="cf-sub">支持 Excel 复制粘贴（制表符分隔）、<b>.xls / .xlsx</b> 工作簿、CSV / TSV / TXT / JSON 文件；首行可以是表头。导入后生成 <code>选课名单.json</code>。</p>' +
        '<label class="cf-field"><span>粘贴名单</span><textarea id="cfInput" rows="8" spellcheck="false" placeholder="序号,学号,姓名,专业&#10;1,2503408001,张三,信息资源管理&#10;2,2503408002,李四,图书馆学"></textarea></label>' +
        '<label class="cf-field"><span>或选择文件（.xls / .xlsx / .csv / .tsv / .txt / .json）</span><input type="file" id="cfFile" accept=".xls,.xlsx,.csv,.tsv,.txt,.json,text/csv,application/json,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>' +
-@@ -658,6 +1031,40 @@
+@@ -658,6 +1081,40 @@
        renderPreview(parsed);
      });
    }
@@ -938,7 +1028,7 @@ index 9c28d43..6f945a0 100644
    function renderPreview(parsed){
      var box = byId("cfPreview");
      if(!box) return;
-@@ -670,70 +1077,63 @@
+@@ -670,70 +1127,63 @@
          "</select>";
      }).join("");
      var head = "<tr>" + selects + "</tr><tr>" + parsed.header.map(function(h){ return "<th>" + esc(h) + "</th>"; }).join("") + "</tr>";
@@ -1041,7 +1131,7 @@ index 9c28d43..6f945a0 100644
        '<p class="cf-sub">点击下方「上传到线上仓库」，用有写权限的 GitHub 令牌即可把 <code>选课名单.json</code> 直接提交到线上仓库；也可写入本地目录或下载后手动提交。</p></div>' +
        '<pre class="cf-json-preview">' + esc(json.slice(0, 1200)) + (json.length > 1200 ? "\n…" : "") + "</pre>";
      m.querySelector(".cf-modal-foot").innerHTML =
-@@ -831,6 +1231,7 @@
+@@ -831,6 +1281,7 @@
            state.roster.学生[i].备注 = e.target.value;
            state.roster.更新时间 = new Date().toLocaleString("zh-CN");
            saveLocal();
@@ -1049,7 +1139,7 @@ index 9c28d43..6f945a0 100644
          }
        }
      });
-@@ -843,6 +1244,7 @@
+@@ -843,6 +1294,7 @@
        s.备注 = s.备注 || "";
        state.roster.更新时间 = new Date().toLocaleString("zh-CN");
        saveLocal();
@@ -1057,7 +1147,7 @@ index 9c28d43..6f945a0 100644
        e.target.className = "cf-status cf-s-" + (STATUS_CODE[s.状态] || "other");
        refreshRosterRows();
        toast(s.姓名 + " 已标记为“" + s.状态 + "”");
-@@ -859,100 +1261,857 @@
+@@ -859,100 +1311,916 @@
    function hasCloud(){ return !!cloud(); }
    function liveIdentity(){ return hasCloud() ? cloud().getIdentity() : null; }
  
@@ -1142,7 +1232,7 @@ index 9c28d43..6f945a0 100644
 +    if(!id || id.role !== "teacher" || !hasCloud() || !state.rosterRoom) return Promise.resolve();
 +    if(typeof cloud().sendCatalogControl !== "function") return Promise.resolve();
 +    var cond = state.roster.学生.map(function(s){
-+      var o = {s:String(s.学号), n:String(s.姓名), st: s.状态 === "请假" ? "请假" : "正常"};
++      var o = {s:String(s.学号), n:String(s.姓名), st: STATUS.indexOf(s.状态) > -1 ? s.状态 : "正常"};
 +      var note = trim(s.备注 || "");
 +      if(note) o.r = note.slice(0, 40);
 +      return o;
@@ -1214,7 +1304,7 @@ index 9c28d43..6f945a0 100644
 +  }
 +  function parseRosterChunks(rows, roomId){
 +    var groups = {}, order = [];
-+    (rows || []).forEach(function(r){
++    (rows || []).slice().sort(function(a, b){ return (Number(a.id) || 0) - (Number(b.id) || 0); }).forEach(function(r){
 +      if(!isCtrlRow(r)) return;
 +      var p = ctrlPayload(r);
 +      if(!p || p.t !== "roster" || !p.p) return;
@@ -1234,18 +1324,38 @@ index 9c28d43..6f945a0 100644
 +        var arr = JSON.parse(str);
 +        if(!Array.isArray(arr)) continue;
 +        return arr.map(function(x){
-+          return {学号:String(x.s || ""), 姓名:String(x.n || ""), 专业:"", 状态: x.st === "请假" ? "请假" : "正常", 备注:String(x.r || "")};
++          var st = String(x.st || "");
++          return {学号:String(x.s || ""), 姓名:String(x.n || ""), 专业:"", 状态: STATUS.indexOf(st) > -1 ? st : "正常", 备注:String(x.r || "")};
 +        }).filter(function(x){ return x.学号; });
 +      } catch(e){ continue; }
 +    }
 +    return [];
++  }
++  /* 课程目录里的名单分片只属于最近一次建课：课程删除后（或重建后）忽略旧分片，避免已删课程名单残留 */
++  function catalogRosterRows(rows, room){
++    var courseAt = 0, deletedAt = 0;
++    (rows || []).forEach(function(r){
++      if(!isCtrlRow(r)) return;
++      var p = ctrlPayload(r);
++      if(!p || p.id !== room) return;
++      var rid = Number(r.id) || 0;
++      if(p.t === "course") courseAt = Math.max(courseAt, rid);
++      else if(p.t === "courseDeleted") deletedAt = Math.max(deletedAt, rid);
++    });
++    if(deletedAt > courseAt) return [];
++    return (rows || []).filter(function(r){
++      if(!isCtrlRow(r)) return false;
++      var p = ctrlPayload(r);
++      if(!p || p.t !== "roster" || p.room !== room) return false;
++      return !courseAt || (Number(r.id) || 0) > courseAt;
++    });
 +  }
 +  function resolveCourseRoster(room){
 +    var local = rosterFor(room);
 +    if(local && local.学生 && local.学生.length) return Promise.resolve(local.学生);
 +    if(!hasCloud()) return Promise.resolve([]);
 +    var fromCatalog = (typeof cloud().fetchCatalogRows === "function")
-+      ? cloud().fetchCatalogRows().then(function(rows){ return parseRosterChunks(rows, room); }).catch(function(){ return []; })
++      ? cloud().fetchCatalogRows().then(function(rows){ return parseRosterChunks(catalogRosterRows(rows, room), room); }).catch(function(){ return []; })
 +      : Promise.resolve([]);
 +    return fromCatalog.then(function(list){
 +      if(list && list.length) return list;
@@ -1423,6 +1533,7 @@ index 9c28d43..6f945a0 100644
 +    state.live.lastQuestion = null;
 +    state.live.currentQMeta = null;
 +    state.live.chat = [];
++    state.live.lastCourseCheck = 0;
      if(state.live.dmStop){ state.live.dmStop(); state.live.dmStop = null; }
      if(state.live.qStop){ state.live.qStop(); state.live.qStop = null; }
 +    if(state.live.heartbeatTimer){ clearInterval(state.live.heartbeatTimer); state.live.heartbeatTimer = null; }
@@ -1440,6 +1551,16 @@ index 9c28d43..6f945a0 100644
 +      });
 +    }
 +    return step().then(function(){ return {id: cursor, last: last}; });
++  }
++  /* 弹幕游标从最新一条开始（不再从房间开头翻 1000 行，避免大量控制行积压延迟新消息）；不支持倒序查询时回退旧逻辑 */
++  function seedDanmakuCursor(room){
++    if(typeof cloud().fetchDanmakuLatest === "function"){
++      return cloud().fetchDanmakuLatest(room, 0, 1).then(function(rows){
++        var top = rows && rows[0];
++        return {id: top ? Number(top.id) || 0 : 0, last: top || null};
++      });
++    }
++    return seedCursor(function(n){ return cloud().fetchDanmaku(n, 100); }, 100);
 +  }
 +  function handleDanmakuRows(rows, id){
 +    if(!rows || !rows.length) return;
@@ -1505,12 +1626,33 @@ index 9c28d43..6f945a0 100644
 +    return best;
 +  }
 +  function forceLeave(msg){
-+    if(!liveIdentity()) return;
++    var cur = liveIdentity();
++    if(!cur) return;
++    if(cur.role === "student") clearAnsweredForRoom(cur.room);
 +    cloud().clearIdentity();
 +    unlockIdentity();
      stopLiveSync();
 +    closeModal();
 +    if(msg) toast(msg, "warn");
++  }
++  /* 课程被删除后，客户端通过课程目录发现当前课程已不存在并退出（防止 ended 消息被清理后学生滞留） */
++  function checkCourseActive(force){
+     var id = liveIdentity();
+-    if(!id || !hasCloud()) return;
+-    state.live.lastDm = 0;
+-    state.live.lastQ = 0;
++    if(!id || !id.room || !hasCloud() || typeof cloud().fetchCourses !== "function") return;
++    var now = Date.now();
++    if(!force && now - (state.live.lastCourseCheck || 0) < 10000) return;
++    state.live.lastCourseCheck = now;
++    cloud().fetchCourses().then(function(list){
++      var cur = liveIdentity();
++      if(!cur || cur.room !== id.room) return;
++      var active = (list || []).some(function(c){ return c.id === id.room && !c.ended; });
++      if(active) return;
++      state.live.ended = true;
++      forceLeave(cur.role === "student" ? "老师已结束本课程，你已被退出课堂" : "课程已结束，已退出课堂");
++    }).catch(function(){});
 +  }
 +  function handleControlRow(r, id){
 +    var p = ctrlPayload(r);
@@ -1609,10 +1751,7 @@ index 9c28d43..6f945a0 100644
 +    if(listEl) listEl.textContent = list.length ? ("在线学生：" + list.map(function(p){ return p.name; }).join("、")) : "暂无学生在线";
 +  }
 +  function currentTeacherRoster(){
-     var id = liveIdentity();
--    if(!id || !hasCloud()) return;
--    state.live.lastDm = 0;
--    state.live.lastQ = 0;
++    var id = liveIdentity();
 +    if(!id || id.role !== "teacher") return [];
 +    if(state.rosterRoom !== id.room) bindRoster(id.room, id.courseName);
 +    return state.roster.学生;
@@ -1702,11 +1841,18 @@ index 9c28d43..6f945a0 100644
 +    };
 +    sendControl({t:"ended", id:sg.id}).catch(function(){});
 +    if(typeof cloud().finishCourse === "function") cloud().finishCourse({grade:id.grade, course:id.course, teacher:id.teacher || id.nickname}).catch(function(){});
++    // 退出即删除课程：目录写删除标记（不再出现在课程列表、课程号可重新创建），并清理云端课堂数据与本机残留
++    if(typeof cloud().deleteCourse === "function") cloud().deleteCourse({grade:id.grade, course:id.course, teacher:id.teacher || id.nickname}).catch(function(){});
++    if(typeof cloud().purgeRoom === "function"){
++      cloud().purgeRoom(id.room, ["cf_answers", "cf_questions"]).catch(function(){});
++      setTimeout(function(){ cloud().purgeRoom(id.room, ["cf_danmaku"]).catch(function(){}); }, 4000);
++    }
 +    state.live.ended = true;
 +    // 结束课程即退出教师端，同时解散学生端；一位教师同时只能有一门进行中的课程
 +    cloud().clearIdentity();
 +    unlockIdentity();
 +    stopLiveSync();
++    clearLocalCourse(id.room);
 +    var normal = rows.filter(function(r){ return r.状态 === "正常"; }).length;
 +    var leave = rows.filter(function(r){ return r.状态 === "请假"; }).length;
 +    var absent = rows.filter(function(r){ return r.状态 === "缺勤"; }).length;
@@ -1809,6 +1955,7 @@ index 9c28d43..6f945a0 100644
 -        if(id.role === "teacher") refreshTeacherList();
 +        state.live.fail.dm = 0;
 +        handleDanmakuRows(rows, id);
++        checkCourseActive(false);
        });
 -    });
 +    }, cloud().config.pollMs, function(){ syncFailed("dm"); });
@@ -1833,7 +1980,7 @@ index 9c28d43..6f945a0 100644
 +    state.live.seeding = true;
 +    hideSyncBanner();
 +    Promise.all([
-+      seedCursor(function(n){ return cloud().fetchDanmaku(n, 100); }, 100)
++      seedDanmakuCursor(id.room)
 +        .then(function(x){ return {ok:true, id:x.id, last:x.last}; })
 +        .catch(function(){ return {ok:false, id:0, last:null}; }),
 +      seedCursor(function(n){ return cloud().fetchQuestions(n); }, 100)
@@ -1872,6 +2019,7 @@ index 9c28d43..6f945a0 100644
 +    if(!id || !hasCloud()) return;
 +    if(state.live.degraded){ startLiveSync(); return; }
 +    if(state.live.seeding) return;
++    checkCourseActive(false);
 +    if(id.role === "student") sendPresence();
 +    cloud().fetchDanmaku(state.live.lastDm).then(function(rows){ handleDanmakuRows(rows, id); }).catch(function(){});
 +    cloud().fetchQuestions(state.live.lastQ).then(function(rows){ handleQuestionRows(rows, id); }).catch(function(){});
@@ -1959,6 +2107,7 @@ index 9c28d43..6f945a0 100644
 -            '<button type="button" class="cf-btn ghost" data-withdraw="' + r.id + '">撤回</button></div>';
 -        }).join("") : '<div class="cf-empty">暂无已发布题目</div>';
 -      }).catch(function(){});
++    checkCourseActive(false);
 +    if(byId("cfOnlineCount")) renderPresence();
 +    if(byId("cfSigninBox")){
 +      var id = liveIdentity();
@@ -1973,7 +2122,7 @@ index 9c28d43..6f945a0 100644
    function openLivePanel(){
      var id = liveIdentity();
      if(!id) return openLiveEntry();
-@@ -961,78 +2120,202 @@
+@@ -961,101 +2229,444 @@
    }
    function openTeacherPanel(id){
      var body =
@@ -1995,7 +2144,7 @@ index 9c28d43..6f945a0 100644
 +      '<label class="cf-field"><span>限时（秒）</span><input id="cfQDur" type="number" min="5" max="3600" value="60"></label></div>' +
        '<button type="button" class="cf-btn" data-cf-modal="livePublish">发布题目</button>' +
 +      '<button type="button" class="cf-btn ghost" data-cf-modal="archiveCollect">归档本堂课</button>' +
-+      '<button type="button" class="cf-btn ghost" data-cf-modal="endCourse">结束课程并生成考勤名单</button>' +
++      '<button type="button" class="cf-btn ghost" data-cf-modal="endCourse" title="结束即退出课程，并删除该课程及其云端数据与本机名单">结束课程并生成考勤名单（退出并删除课程）</button>' +
        '<h4 class="cf-h4">弹幕管理</h4><div id="cfLiveDmList" class="cf-live-list"><div class="cf-empty">加载中…</div></div>' +
        '<h4 class="cf-h4">已发布题目</h4><div id="cfLiveQuestionList" class="cf-live-list"><div class="cf-empty">加载中…</div></div>';
      var foot = '<button type="button" class="cf-btn ghost" data-cf-modal="close">关闭</button>';
@@ -2180,24 +2329,57 @@ index 9c28d43..6f945a0 100644
 +    var pq = parseQuestion(q.options);
 +    state.live.currentQMeta = {id:q.id, deadline:pq.deadline, duration:pq.duration};
 +    var expired = pq.deadline && Date.now() > pq.deadline;
++    var id = liveIdentity();
++    var mine = id && id.role === "student" ? answeredChoice(id, q.id) : null;
++    var locked = mine !== null;
      box.innerHTML = '<div class="cf-q-stem">#' + q.id + " " + esc(q.stem) + "</div>" +
 -      opts.map(function(o, i){
 -        return '<button type="button" class="cf-q-opt" data-answer="' + q.id + ":" + i + '">' + "ABCD"[i] + ". " + esc(o) + "</button>";
 +      (pq.deadline ? '<div class="cf-q-meta cf-sub" id="cfQLiveTimer" data-deadline="' + pq.deadline + '">' + fmtRemain(pq.deadline) + "</div>" : "") +
++      (locked ? '<div class="cf-sub">' + (mine >= 0 ? "已提交答案 " + "ABCD"[mine] + "，" : "") + "每题只能作答一次，不能重复提交或修改。</div>" : "") +
 +      pq.options.map(function(o, i){
-+        return '<button type="button" class="cf-q-opt" data-answer="' + q.id + ":" + i + '"' + (expired ? " disabled" : "") + '>' + "ABCD"[i] + ". " + esc(o) + "</button>";
++        var cls = "cf-q-opt" + (mine === i ? " picked" : "");
++        return '<button type="button" class="' + cls + '" data-answer="' + q.id + ":" + i + '"' + ((expired || locked) ? " disabled" : "") + '>' + "ABCD"[i] + ". " + esc(o) + "</button>";
        }).join("");
      var mb = state.modal && state.modal.querySelector(".cf-modal-body");
      if(!mb) return;
      mb.onclick = function(e){
        var b = e.target.closest ? e.target.closest("[data-answer]") : null;
-       if(!b) return;
+-      if(!b) return;
++      if(!b || b.disabled) return;
 +      var meta = state.live.currentQMeta;
 +      if(meta && meta.deadline && Date.now() > meta.deadline){ toast("本题已截止，不能作答", "warn"); b.disabled = true; return; }
        var parts = b.getAttribute("data-answer").split(":");
-       cloud().submitAnswer(parts[0], parts[1]).then(function(){
-         toast("已提交答案 " + "ABCD"[parseInt(parts[1], 10)]);
-@@ -1042,20 +2325,214 @@
+-      cloud().submitAnswer(parts[0], parts[1]).then(function(){
+-        toast("已提交答案 " + "ABCD"[parseInt(parts[1], 10)]);
+-        Array.prototype.forEach.call(box.querySelectorAll(".cf-q-opt"), function(x){ x.classList.remove("picked"); });
+-        b.classList.add("picked");
+-      }).catch(function(err){ toast(err.message, "warn"); });
++      var qid = parts[0], ci = parseInt(parts[1], 10);
++      var cur = liveIdentity();
++      if(cur && answeredChoice(cur, qid) !== null){
++        toast("你已提交过本题答案，不能修改", "warn");
++        state.live.currentQ = 0;
++        showIncomingQuestion(q);
++        return;
++      }
++      Array.prototype.forEach.call(box.querySelectorAll(".cf-q-opt"), function(x){ x.disabled = true; });
++      cloud().submitAnswer(qid, ci).then(function(){
++        if(cur) rememberAnswered(cur, qid, ci);
++        toast("已提交答案 " + "ABCD"[ci] + "，不能修改");
++        state.live.currentQ = 0;
++        showIncomingQuestion(q);
++      }).catch(function(err){
++        var msg = (err && err.message) || "提交失败";
++        if(msg.indexOf("已提交") > -1){
++          if(cur) rememberAnswered(cur, qid, -2);
++          state.live.currentQ = 0;
++          showIncomingQuestion(q);
++        } else {
++          Array.prototype.forEach.call(box.querySelectorAll(".cf-q-opt"), function(x){ x.disabled = false; });
++        }
++        toast(msg, "warn");
++      });
      };
    }
  
@@ -2419,7 +2601,7 @@ index 9c28d43..6f945a0 100644
      var layer = byId("cfDanmaku");
      if(!layer){
        layer = document.createElement("div");
-@@ -1065,41 +2542,166 @@
+@@ -1065,41 +2676,166 @@
        layer.setAttribute("aria-hidden", "true");
        document.body.appendChild(layer);
      }
@@ -2609,7 +2791,7 @@ index 9c28d43..6f945a0 100644
    }
  
    /* ---------------- 练习入口 ---------------- */
-@@ -1123,20 +2725,41 @@
+@@ -1123,20 +2859,41 @@
    }
  
    /* ---------------- 启动 ---------------- */
@@ -2630,11 +2812,11 @@ index 9c28d43..6f945a0 100644
 +    } else {
 +      var id0 = cloud().getIdentity();
 +      if(id0 && id0.role === "teacher") bindRoster(id0.room, id0.courseName);
-+    }
-+    if(cloud().getIdentity() && !state.live.running){
-+      cloud().ready().then(startLiveSync).catch(function(){ startLiveSync(); });
      }
 -  });
++    if(cloud().getIdentity() && !state.live.running){
++      cloud().ready().then(startLiveSync).catch(function(){ startLiveSync(); });
++    }
 +  }
 +  if(typeof window !== "undefined" && typeof window.addEventListener === "function"){
 +    window.addEventListener("load", function(){ setTimeout(bootLive, 0); });

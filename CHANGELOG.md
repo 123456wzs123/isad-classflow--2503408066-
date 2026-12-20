@@ -9,6 +9,11 @@
   - 原因：教师撤回题目/隐藏弹幕不通知其他客户端；在线心跳写入 `cf_danmaku` 后各列表只从开始翻前 1000 行（名单分片 600 行），新弹幕、归档与名单分片被挤占不可见；考勤状态/备注只存本机、教师换浏览器无法恢复名单；`fetchAnswers` 无角色校验
   - 行为：新增 `fetchDanmakuLatest`（倒序 + `lt` 游标）、`sendCatalogControl`、`fetchCatalogRows`；弹幕列表改为 `state.live.chat` 缓存（进入时取最近 100 条，按 id 去重追加，上限 200）；名单分片写入课程目录 `__catalog__`（含状态/备注，600ms 合并重发），学生进入与教师换浏览器进入均从目录恢复；撤回广播 `withdrawQ`、隐藏广播 `hideDm`；归档改为最近 500 条（最多 30 页），`hydrateControls` 改为从最新往前扫 1000 行；心跳 15 秒 / TTL 45 秒；`fetchAnswers` 仅教师可调用
   - 验证：`node --check classflow.js`、`node --check classflow-cloud.js` 通过；`npm test` 46/46（新增 3 用例，输出见 `05-实施成果/证据/测试输出-2026-12-20.txt`）；Playwright 三标签页实测（`证据/跨浏览器一致性验证-2026-12-20.txt`）：学生清空 localStorage 经课程目录名单分片进入、跨页弹幕互通且不重复、隐藏/撤回约 2 秒内同步、教师新标签从目录恢复 2 人名单；页面错误 0
+- **答题防重复与退出即删除课程（BUG-26/27）**
+  - 文件：`classflow-cloud.js`、`classflow.js`、`html教材/演示模式.html`、`tests/mock-cloud.js`、`tests/run-tests.js`、`04-详细设计.md`、`05-实施成果/README.md`、`06-测试报告.md`、`08-AI交互过程证明.md`、`时间日志.md`、`CHANGELOG.md`、`05-实施成果/改动差异-相对课程基线.diff`、`05-实施成果/证据/测试输出-2026-12-20.txt`、`05-实施成果/证据/答题锁与课程删除验证-2026-12-20.txt`
+  - 原因：学生可重复提交/修改答案（每次点击都新增答卷）；缺少删除课程能力——结束课程只标记 ended，课程号不可复用，云端答卷/题目与本机名单、答案键、作答记录残留
+  - 行为：云端 `submitAnswer` 先按 `room+question_id+display_name` 查重再插入，重复拒绝；前端按本机作答记录渲染锁定态（选项禁用、已选高亮、提示不可修改，重开/刷新保持）；结束课程写入 `courseDeleted` 并从目录移除，`purgeRoom` 清理云端 `cf_answers`/`cf_questions`（`cf_danmaku` 延迟 4 秒），`clearLocalCourse` 清理本机残留；`catalogRosterRows` 只取最近一次建课后的名单分片；学生端 `checkCourseActive` 限频检查课程目录并兜底强制退出；名单分片恢复完整考勤状态；弹幕种子游标从最新一条开始（`seedDanmakuCursor`）；`parseRosterChunks` 先按 id 排序
+  - 验证：`node --check` 通过；`npm test` 49/49（新增重复作答拒绝、删除课程/清理、乱序名单分片 3 个用例）；Playwright 实测（`证据/答题锁与课程删除验证-2026-12-20.txt`）：提交后选项全禁用并重开仍锁定、mock 重复提交被拒；结束课程后学生约 5 秒内退出、本机名单清空、学生课程列表为空、教师以同课程号重建成功且名单 0 人；原跨浏览器脚本回归通过；页面错误 0
 
 ## 2026-12-11
 

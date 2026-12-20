@@ -175,11 +175,23 @@
     var qid = parseInt(questionId, 10);
     var idx = parseInt(choice, 10);
     if(!qid || !(idx >= 0)) return Promise.reject(new Error("作答无效"));
+    var room = roomOf(), display = answerName(state.identity);
+    // shortcut: 先查后插，无法防并发双提交（表无唯一约束）；需要服务端唯一索引才能彻底保证
     return ensureClient().then(function(c){
-      return c.database.from("cf_answers").insert({
-        question_id: qid, room: roomOf(), display_name: answerName(state.identity), choice: idx
-      }).select("id, question_id, choice, created_at");
-    }).then(unwrap);
+      return c.database.from("cf_answers")
+        .select("id, display_name")
+        .eq("room", room)
+        .eq("question_id", qid)
+        .limit(500);
+    }).then(unwrap).then(function(rows){
+      var mine = (rows || []).some(function(r){ return trim(r.display_name) === display; });
+      if(mine) throw new Error("你已提交过本题答案，不能重复作答或修改");
+      return ensureClient().then(function(c){
+        return c.database.from("cf_answers").insert({
+          question_id: qid, room: room, display_name: display, choice: idx
+        }).select("id, question_id, choice, created_at");
+      }).then(unwrap);
+    });
   }
   function fetchAnswers(questionId){
     if(!state.identity || state.identity.role !== "teacher") return Promise.reject(new Error("仅教师可查看答卷"));
@@ -267,20 +279,43 @@
   }
   function fetchCourses(){
     return fetchCatalogRows().then(function(rows){
-      var seen = {}, ended = {}, out = [];
+      var map = {}, order = [];
       rows.forEach(function(r){
         var content = String(r.content || "");
         if(content.indexOf(CTRL_PREFIX) !== 0) return;
         var p;
         try { p = JSON.parse(content.slice(CTRL_PREFIX.length)); } catch(e){ return; }
         if(!p || !p.id) return;
-        if(p.t === "courseEnded"){ ended[p.id] = true; return; }
-        if(p.t !== "course" || seen[p.id]) return;
-        seen[p.id] = true;
-        out.push({id: p.id, grade: p.grade, course: p.course, name: p.name, teacher: p.teacher, created_at: p.created_at || ""});
+        if(p.t === "courseDeleted"){ delete map[p.id]; return; }
+        if(p.t === "courseEnded"){ if(map[p.id]) map[p.id].ended = true; return; }
+        if(p.t !== "course" || map[p.id]) return;
+        map[p.id] = {id: p.id, grade: p.grade, course: p.course, name: p.name, teacher: p.teacher, created_at: p.created_at || "", ended: false};
+        order.push(p.id);
       });
-      out.forEach(function(c){ c.ended = !!ended[c.id]; });
-      return out;
+      return order.filter(function(id){ return !!map[id]; }).map(function(id){ return map[id]; });
+    });
+  }
+  function deleteCourse(course){
+    var grade = trim(course && course.grade), code = trim(course && course.course);
+    if(!grade || !code) return Promise.reject(new Error("课程信息不完整"));
+    var content = CTRL_PREFIX + JSON.stringify({t:"courseDeleted", id: grade + "/" + code, deleted_at: new Date().toISOString()});
+    return ensureClient().then(function(c){
+      return c.database.from("cf_danmaku").insert({
+        room: CATALOG_ROOM, content: content, nickname: trim((course && course.teacher) || "teacher"), visible: true
+      }).select("id");
+    }).then(unwrap);
+  }
+  /* 删除该课堂号下的云端数据（默认三表；某表无权限删除时忽略，不影响其他表） */
+  function purgeRoom(room, tables){
+    var r = trim(room);
+    if(!r) return Promise.resolve([]);
+    var list = (tables && tables.length) ? tables : ["cf_answers", "cf_questions", "cf_danmaku"];
+    return ensureClient().then(function(c){
+      return Promise.all(list.map(function(t){
+        return Promise.resolve().then(function(){
+          return c.database.from(t).delete().eq("room", r);
+        }).then(unwrap).catch(function(){ return []; });
+      }));
     });
   }
 
@@ -322,6 +357,8 @@
     sendCatalogControl: sendCatalogControl,
     createCourse: createCourse,
     finishCourse: finishCourse,
+    deleteCourse: deleteCourse,
+    purgeRoom: purgeRoom,
     fetchCourses: fetchCourses,
     poll: poll
   };

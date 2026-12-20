@@ -102,6 +102,15 @@
         else if (m.type === 'update') applyPatch(m.table, m.id, m.patch);
         else if (m.type === 'courseEnded') {
           tables.courses.forEach(function (c) { if (c.id === m.id) c.ended = true; });
+        } else if (m.type === 'courseDeleted') {
+          tables.courses = tables.courses.filter(function (c) { return c.id !== m.id; });
+        } else if (m.type === 'purge') {
+          var keys = m.tables || [];
+          keys.forEach(function (t) {
+            var key = t === 'cf_answers' ? 'ans' : t === 'cf_questions' ? 'qs' : t === 'cf_danmaku' ? 'dm' : null;
+            if (!key) return;
+            tables[key] = tables[key].filter(function (r) { return r.room !== m.room; });
+          });
         }
       };
       emit({ type: 'hello' });
@@ -164,7 +173,10 @@
       },
       submitAnswer: function (qid, choice) {
         var dname = identity.sid ? (identity.nickname + '（' + identity.sid + '）') : identity.nickname;
-        var row = { id: nextId('ans'), question_id: parseInt(qid, 10), room: cloneRoom(), display_name: dname, choice: parseInt(choice, 10), created_at: new Date().toISOString() };
+        var room = cloneRoom(), id = parseInt(qid, 10);
+        var mine = tables.ans.some(function (r) { return r.room === room && Number(r.question_id) === id && r.display_name === dname; });
+        if (mine) return Promise.reject(new Error('你已提交过本题答案，不能重复作答或修改'));
+        var row = { id: nextId('ans'), question_id: id, room: room, display_name: dname, choice: parseInt(choice, 10), created_at: new Date().toISOString() };
         tables.ans.push(row);
         emit({ type: 'insert', table: 'ans', row: row });
         return Promise.resolve([clone(row)]);
@@ -204,6 +216,9 @@
         if (!tables.courses.some(function (c) { return c.id === entry.id; })) {
           tables.courses.push(entry);
           emit({ type: 'insert', table: 'courses', row: entry });
+          var crow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'course', id: entry.id, grade: entry.grade, course: entry.course, name: entry.name, teacher: entry.teacher, created_at: entry.created_at }), nickname: entry.teacher, visible: true, created_at: entry.created_at };
+          tables.dm.push(crow);
+          emit({ type: 'insert', table: 'dm', row: crow });
         }
         return Promise.resolve([clone(entry)]);
       },
@@ -211,7 +226,30 @@
         var id = String(course.grade).trim() + '/' + String(course.course).trim();
         tables.courses.forEach(function (c) { if (c.id === id) c.ended = true; });
         emit({ type: 'courseEnded', id: id });
+        var erow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'courseEnded', id: id }), nickname: String(course.teacher || 'teacher'), visible: true, created_at: new Date().toISOString() };
+        tables.dm.push(erow);
+        emit({ type: 'insert', table: 'dm', row: erow });
         return Promise.resolve([clone({ id: id, ended: true })]);
+      },
+      deleteCourse: function (course) {
+        var id = String(course.grade).trim() + '/' + String(course.course).trim();
+        tables.courses = tables.courses.filter(function (c) { return c.id !== id; });
+        emit({ type: 'courseDeleted', id: id });
+        var drow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'courseDeleted', id: id }), nickname: String(course.teacher || 'teacher'), visible: true, created_at: new Date().toISOString() };
+        tables.dm.push(drow);
+        emit({ type: 'insert', table: 'dm', row: drow });
+        return Promise.resolve([clone({ id: id, deleted: true })]);
+      },
+      purgeRoom: function (room, list) {
+        var r = String(room || '').trim();
+        var keys = list && list.length ? list.slice() : ['cf_answers', 'cf_questions', 'cf_danmaku'];
+        keys.forEach(function (t) {
+          var key = t === 'cf_answers' ? 'ans' : t === 'cf_questions' ? 'qs' : t === 'cf_danmaku' ? 'dm' : null;
+          if (!key) return;
+          tables[key] = tables[key].filter(function (row) { return row.room !== r; });
+        });
+        emit({ type: 'purge', room: r, tables: keys });
+        return Promise.resolve([0]);
       },
       fetchCourses: function () {
         return Promise.resolve((tables.courses || []).map(function (c) { var x = clone(c); if (x.ended === undefined) x.ended = false; return x; }));
