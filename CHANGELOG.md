@@ -2,6 +2,26 @@
 
 记录格式：日期 · 改动文件 · 改动原因 · 验证命令与结果。
 
+## 2026-12-25
+
+- **fix(classflow): 修复权限校验、跨端恢复、竞态时序、演示隔离与代理边界缺陷（提交 `2cc8d55`）**
+  - 文件：`classflow.js`、`classflow-cloud.js`、`html教材/演示模式.html`、`tests/mock-cloud.js`、`tests/run-tests.js`、`tools/cloud-proxy.py`
+  - 原因：代码深度审读发现一批未覆盖的逻辑、权限与并发问题——未输口令即可在教师入口删课且云端 `create/finish/delete/purge` 未鉴权；跨浏览器恢复名单丢失专业并将考勤状态拍平为「正常/请假」；`endCourse` 覆盖手动标记的迟到/早退/其他且关闭弹窗后无重看入口；`localStorage` 身份与 `sessionStorage` 学生锁冲突及演示模式存储污染；`showIncomingQuestion`/`hydrateControls`/`refreshOnVisible`/`rosterPublishTimer`/延迟 `purge` 存在竞态；`submitAnswer` 查重限 500 行漏判；全表目录扫描压力与心跳窗口偏小；`loadFromRepo` 绕过校验、CSV 引号内换行/分号边界及重复列映射冲突；演示模式 `fetchAnswers` 串房与 `seedAnswers` 异步改全局身份；`cloud-proxy.py` 存在 `/.cloud/../` 路径穿越与目录无尾斜杠响应问题
+  - 行为：
+    - 权限与隔离：`deleteCourseFromEntry` 校验 `#cfTeacherCode`；云端 `create/finish/delete/purge` 统一走 `isAuthorizedTeacher(authCode)`；新增 `beginCourseCleanup` 在 `clearIdentity()` 前同步鉴权并按顺序执行清理；`hideDanmaku`/`withdrawQuestion` 限定 `room`；`publishQuestion` 限制最多 4 选项
+    - 一致性：名单分片携带专业 `m`、跨浏览器恢复完整保留 6 种考勤状态与专业；`endCourse` 保留手动标记（`请假/迟到/早退/其他`）并将考勤持久化至 `LAST_ATT_KEY`、教师入口支持「查看上次考勤名单」；`loadFromRepo` 接回 `validateRoster`；`mappingInfo` 阻止重复列映射
+    - 会话与竞态：`ID_KEY` 迁至 `sessionStorage`；演示模式经 `?demo=1` 与 `demo_` 前缀隔离全部本地存储；`showIncomingQuestion` 加 `qRenderToken`、`hydrateControls`/`refreshOnVisible` 加 `startToken`/`room`/`running` 守卫并先回放控制行再渲染历史弹幕；退出/清课时取消 `rosterPublishTimer` 并可取消延迟 `cf_danmaku` 清理；建课后复核规范记录防并发失配；归档补教师校验并按 `courseCreatedAt` 过滤
+    - 性能与时钟：`submitAnswer` 查重补 `.eq("display_name", display)`；目录改增量游标缓存、`checkCourseActive` 节流至 20s；`purgeCatalogCourse` 按 50 条分批删除；心跳调至 30s/TTL 90s、回放窗口扩至 2,000 行；基于新建行 `created_at` 校准 `serverOffsetMs` 并校验签到截止（宽限 5s）
+    - 解析、弹幕与配套：`splitCsvRecords` 支持引号内换行及分号/中文逗号引号，首行含学号防误判表头；`rosterJson` 保留非数字序号；实时课堂内不刷 `SEEDS` 假弹幕；字号 `step="0.5"`、`openModal` 修复嵌套焦点、`showImportSuccess` 消除重复监听；`演示模式.html` 补齐房间过滤/角色校验/安全 `seedAnswers`；`cloud-proxy.py` 规范化 `/.cloud/*` 路径、目录 `301` 重定向并校验 `Content-Length`/拒绝 `chunked`；`mock-cloud.js` 对齐重复作答与角色/选项约束
+  - 验证：`node --check` 全部 4 个 JS 文件及演示页内联 JS 通过；`npm test` **63/63 通过**（新增 11 个回归用例）；`tools/cloud-proxy.py` `py_compile` 与回环测试（301/403/400/200）通过
+- **全流程 E2E 实测（1 教师 + 2 学生）**
+  - 环境：演示模式（3 标签，课程 `TST/E3965`）；真实 WorkBuddy 云端（经 `tools/cloud-proxy.py`，3 独立浏览器上下文 + 第 4 上下文验证跨浏览器教师恢复，课程 `TST/E3279`）
+  - 结果：演示模式 **14/14 通过、0 控制台/页面报错**；真实云端 **15/15 通过**（含未输口令删课拦截、跨浏览器保留「迟到」与专业、名单外拒入、在线 2 人、弹幕去重与隐藏同步、签到 1/2、限时题单次锁定与重复拒绝、统计 50%、撤回三端同步、归档预览返回教师端、结课保留「迟到/请假」并解散两端、重看上次考勤与课程移除）；代理日志确认 3 条 `401` 为已知 RLS 限制（`PATCH cf_danmaku`、`DELETE cf_answers`、`DELETE cf_danmaku`），`PATCH cf_questions` 返回 `200`、`DELETE cf_questions` 返回 `204`；临时测试课程均已清理
+- **docs: 重写现场演示脚本与交付/证明同步（提交 `3082630` 及本次提交）**
+  - 文件：`09-现场演示脚本.md`、`08-AI交互过程证明.md`、`07-部署交付.md`、`CHANGELOG.md`
+  - 原因：旧脚本仍按 42/43 用例、15s/45s 心跳与单学生流程编写，未能体现最新功能、安全拦截与实测基线；同步补充 2026-12-25 AI 交互记录与交付文档基线
+  - 验证：与代码实现、`git log`、`npm test` 63/63 及实测结果逐项核对
+
 ## 2026-12-20
 
 - **跨浏览器一致性缺陷修复（BUG-22~25）**
