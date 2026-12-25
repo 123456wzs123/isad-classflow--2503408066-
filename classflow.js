@@ -13,6 +13,7 @@
   var IMPORT_STATUSES = ["正常", "请假"];
   // shortcut: 在线心跳复用 cf_danmaku 作传输；改为 30s 心跳 + hydrateControls 2000 条窗口可覆盖约 33 分钟/30 人，超长课堂仍应迁移到独立表
   var PRESENCE_EVERY = 30000, PRESENCE_TTL = 90000;
+  var SIGNIN_MIN_SEC = 60, SIGNIN_MAX_SEC = 300, SIGNIN_MAX_COUNT = 2;
   var LAST_ATT_KEY = "isad_classflow_last_attendance_v1";
   var TERM_STATS_KEY = "isad_classflow_term_records_v1";
   var ANSWER_KEY = "isad_classflow_answer_keys_v1";
@@ -2182,10 +2183,24 @@
     if(state.rosterRoom !== id.room) bindRoster(id.room, id.courseName);
     return state.roster.学生;
   }
+  function validateSigninDuration(raw){
+    var d = parseInt(raw, 10);
+    if(!(d >= SIGNIN_MIN_SEC && d <= SIGNIN_MAX_SEC)) return 0;
+    return d;
+  }
+  function canPublishSignin(existingCount){
+    return (Number(existingCount) || 0) < SIGNIN_MAX_COUNT;
+  }
   function renderTeacherSignin(){
     var box = byId("cfSigninBox"); if(!box) return;
+    var count = Object.keys(state.live.signins).length;
+    var pubBtn = document.querySelector('#cfModal [data-cf-modal="signinPublish"]');
+    if(pubBtn){
+      pubBtn.disabled = !canPublishSignin(count);
+      pubBtn.textContent = count >= SIGNIN_MAX_COUNT ? ("发布签到（已达 " + count + "/" + SIGNIN_MAX_COUNT + "）") : ("发布签到（" + count + "/" + SIGNIN_MAX_COUNT + "）");
+    }
     var s = latestSignin();
-    if(!s){ box.innerHTML = '<div class="cf-empty">尚未发布签到</div>'; return; }
+    if(!s){ box.innerHTML = '<div class="cf-empty">尚未发布签到（每节课最多发布 ' + SIGNIN_MAX_COUNT + ' 次，时长 1–5 分钟）</div>'; return; }
     var roster = currentTeacherRoster();
     var leave = 0, expected = 0, signed = 0, names = [], missing = [];
     roster.forEach(function(st){
@@ -2198,7 +2213,7 @@
     var summary = roster.length
       ? ("已签到 <b>" + signed + "</b> / 应到 <b>" + expected + "</b>（请假 " + leave + "）")
       : ("已签到 <b>" + ackCount + "</b> 人（名单未导入，无法统计应到人数）");
-    box.innerHTML = '<div class="cf-dm-row"><b>签到 #' + esc(s.id) + '</b> <span class="cf-sub" data-deadline="' + s.deadline + '">' + fmtRemain(s.deadline) + '</span></div>' +
+    box.innerHTML = '<div class="cf-dm-row"><b>签到 #' + esc(s.id) + '</b> <span class="cf-sub">第 ' + count + '/' + SIGNIN_MAX_COUNT + ' 次</span> <span class="cf-sub" data-deadline="' + s.deadline + '">' + fmtRemain(s.deadline) + '</span></div>' +
       '<div class="cf-dm-row"><span>' + summary + '</span></div>' +
       (roster.length ? '<div class="cf-dm-row"><span class="cf-dm-nick">已签到</span><span class="cf-dm-text">' + (names.length ? esc(names.join("、")) : "暂无") + '</span></div>' +
         '<div class="cf-dm-row"><span class="cf-dm-nick">未签到</span><span class="cf-dm-text">' + (missing.length ? esc(missing.join("、")) : "无") + '</span></div>' : "");
@@ -2222,9 +2237,11 @@
   function publishSignin(){
     var id = liveIdentity();
     if(!id || id.role !== "teacher"){ toast("仅教师可发布签到", "warn"); return; }
+    var count = Object.keys(state.live.signins).length;
+    if(!canPublishSignin(count)){ toast("本节课签到最多发布 " + SIGNIN_MAX_COUNT + " 次（已达上限）", "warn"); renderTeacherSignin(); return; }
     var durEl = byId("cfSigninDur");
-    var d = parseInt(durEl ? durEl.value : "", 10);
-    if(!(d >= 10 && d <= 600)){ toast("签到时长应为 10–600 秒", "warn"); return; }
+    var d = validateSigninDuration(durEl ? durEl.value : "");
+    if(!d){ toast("签到时长应为 " + SIGNIN_MIN_SEC + "–" + SIGNIN_MAX_SEC + " 秒（1–5 分钟）", "warn"); return; }
     var nowTs = serverNow();
     var sg = {t:"signin", id:"sg" + Date.now(), duration:d, deadline:nowTs + d * 1000, ts:nowTs, courseCreatedAt:id.courseCreatedAt || ""};
     registerSignin({id:sg.id, duration:sg.duration, deadline:sg.deadline, ts:sg.ts});
@@ -2308,8 +2325,8 @@
     var sg = latestSignin();
     if(!sg){ toast("请先发布签到，再在课程末尾发布迟到确认", "warn"); return; }
     var durEl = byId("cfLateDur");
-    var d = parseInt(durEl ? durEl.value : "", 10);
-    if(!(d >= 10 && d <= 600)){ toast("迟到确认时长应为 10–600 秒", "warn"); return; }
+    var d = validateSigninDuration(durEl ? durEl.value : "");
+    if(!d){ toast("迟到确认时长应为 " + SIGNIN_MIN_SEC + "–" + SIGNIN_MAX_SEC + " 秒（1–5 分钟）", "warn"); return; }
     var nowTs = serverNow();
     var lt = {t:"lateCheck", id:"lt" + Date.now(), signinId:sg.id, duration:d, deadline:nowTs + d * 1000, ts:nowTs, courseCreatedAt:id.courseCreatedAt || ""};
     registerLateCheck(lt);
@@ -3001,10 +3018,10 @@
       '<button type="button" class="cf-btn ghost" data-cf-modal="rosterManage">名单管理 / 导入名单（' + state.roster.学生.length + ' 人）</button>' +
       ' <button type="button" class="cf-btn ghost" data-cf-modal="termSummary">学期统计汇总</button>' +
       '<h4 class="cf-h4">签到</h4>' +
-      '<div class="cf-inline-form"><label class="cf-field"><span>签到时长（秒）</span><input id="cfSigninDur" type="number" min="10" max="600" value="30"></label>' +
-      '<button type="button" class="cf-btn" data-cf-modal="signinPublish">发布签到</button></div>' +
-      '<div id="cfSigninBox" class="cf-live-list"><div class="cf-empty">尚未发布签到</div></div>' +
-      '<div class="cf-inline-form"><label class="cf-field"><span>迟到确认时长（秒）</span><input id="cfLateDur" type="number" min="10" max="600" value="30"></label>' +
+      '<div class="cf-inline-form"><label class="cf-field"><span>签到时长（秒，1–5 分钟）</span><input id="cfSigninDur" type="number" min="60" max="300" value="60"></label>' +
+      '<button type="button" class="cf-btn" data-cf-modal="signinPublish">发布签到（0/2）</button></div>' +
+      '<div id="cfSigninBox" class="cf-live-list"><div class="cf-empty">尚未发布签到（每节课最多发布 2 次，时长 1–5 分钟）</div></div>' +
+      '<div class="cf-inline-form"><label class="cf-field"><span>迟到确认时长（秒，1–5 分钟）</span><input id="cfLateDur" type="number" min="60" max="300" value="60"></label>' +
       '<button type="button" class="cf-btn ghost" data-cf-modal="latePublish">发布迟到确认</button></div>' +
       '<div id="cfLateBox" class="cf-live-list"><div class="cf-empty">尚未发布迟到确认（课程末尾可发布，已正常签到的学生无法点击）</div></div>' +
       '<h4 class="cf-h4">发布随堂题</h4>' +
@@ -3685,6 +3702,8 @@
     loadTermRecords: loadTermRecords,
     saveTermRecord: saveTermRecord,
     settleAttendanceStatus: settleAttendanceStatus,
+    validateSigninDuration: validateSigninDuration,
+    canPublishSignin: canPublishSignin,
     maskId: maskId,
     startLiveSync: startLiveSync,
     getLiveState: function(){ return state.live; },

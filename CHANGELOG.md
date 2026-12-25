@@ -22,6 +22,19 @@
   - 原因：旧脚本仍按 42/43 用例、15s/45s 心跳与单学生流程编写，未能体现最新功能、安全拦截与实测基线；同步补充 2026-12-25 AI 交互记录与交付文档基线
   - 验证：与代码实现、`git log`、`npm test` 63/63 及实测结果逐项核对
 
+- **docs(classflow): 补齐剩余教材页悬浮条脚本与归档/权限/兼容性文档（提交 `3bee3b2`）**
+  - 文件：`html教材/lab-redesign.html`、`html教材/课程实验环境.html`、`04-详细设计.md`
+  - 原因：核查发现 2 个配套页漏引悬浮条脚本；`04-详细设计.md` §1.4 存在两处口径不一致且缺少 `app.js` / `classflow.js` 兼容性专节
+  - 行为：实现 `html教材/` 13/13 内容页全覆盖嵌入；修正 `answers.csv` 与 `cf_answers` 权限表述，补全 `409` 冲突处理与 §3.6 兼容性说明
+- **feat(classflow): 年级号改为学期 + 学期考勤与答题汇总（提交 `673860b`）**
+  - 文件：`classflow.js`、`classflow-cloud.js`、`html教材/演示模式.html`、`tests/mock-cloud.js`、`tests/run-tests.js`、`09-现场演示脚本.md`
+  - 行为：UI 与课程模型由「年级号」改为「学期（`term`）」（支持跨年级选课，兼容读取旧 `grade`）；结课自动累加本节课考勤与随堂题表现至 `localStorage` 并通过 `sendCatalogBatch` 写入 `sessionSum` 分片（`purgeCatalogCourse` 不误删）；支持按学期/课程汇总、导出 CSV/JSON 与清空本机记录
+  - 验证：`npm test` 66/66；Playwright 2 节课跨年级累加实测通过（0 报错）
+- **feat(classflow): 新增「迟到确认」键并限制签到时长 1–5 分钟、最多发布 2 次（提交 `af291ca` 及本次提交）**
+  - 文件：`classflow.js`、`tests/run-tests.js`、`09-现场演示脚本.md`、`08-AI交互过程证明.md`、`CHANGELOG.md`、`07-部署交付.md`
+  - 行为：新增 `lateCheck` / `lateAck` 与 `settleAttendanceStatus`（已正常签到者禁用并隐藏迟到按钮，结算层正常签到优先），清晰区分正常/迟到/请假（正常缺课）/缺勤（逃课/未请假）；签到与迟到确认时长统一改为 **60–300 秒（默认 60 秒）**；每节课签到**最多发布 2 次**（按钮显示 `X/2`，达上限禁用）
+  - 验证：`npm test` **68/68** 通过；Playwright 3 标签迟到确认实测通过（0 报错）
+
 ## 2026-12-20
 
 - **跨浏览器一致性缺陷修复（BUG-22~25）**

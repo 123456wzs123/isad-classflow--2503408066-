@@ -1064,6 +1064,19 @@ function loadClassFlowCloud() {
     eq(CF.settleAttendanceStatus({ 学号: "2503408002", 状态: "正常" }, sg, null), "缺勤");
   });
 
+  await test("签到规则：时长限制 60–300 秒且每节课最多发布 2 次", async () => {
+    eq(CF.validateSigninDuration(10), 0);
+    eq(CF.validateSigninDuration(59), 0);
+    eq(CF.validateSigninDuration(60), 60);
+    eq(CF.validateSigninDuration(300), 300);
+    eq(CF.validateSigninDuration(301), 0);
+    eq(CF.validateSigninDuration("abc"), 0);
+    eq(CF.canPublishSignin(0), true);
+    eq(CF.canPublishSignin(1), true);
+    eq(CF.canPublishSignin(2), false);
+    eq(CF.canPublishSignin(3), false);
+  });
+
   console.log("\n结果：通过 " + pass + "，失败 " + fail);
   process.exit(fail ? 1 : 0);
 })();
