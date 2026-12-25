@@ -61,7 +61,7 @@
     rosterView: {filter:"全部", keyword:""},
     xlsxPromise: null,
     githubToken: "",
-    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, qRenderToken:0, lastQuestion:null, currentQMeta:null, chat:[], ownDmIds:{}, hiddenDm:{}, fail:{dm:0, q:0}, degraded:false, seeding:true, running:false, startToken:0, courses:[], coursesKey:"", catalogTimer:null, tickTimer:null, heartbeatTimer:null, presence:{}, signins:{}, ended:false, attendance:null, lastCourseCheck:0, purgeTimers:{}},
+    live: {dmStop:null, qStop:null, lastDm:0, lastQ:0, currentQ:0, qRenderToken:0, lastQuestion:null, currentQMeta:null, chat:[], ownDmIds:{}, hiddenDm:{}, fail:{dm:0, q:0}, degraded:false, seeding:true, running:false, startToken:0, courses:[], coursesKey:"", catalogTimer:null, tickTimer:null, heartbeatTimer:null, presence:{}, signins:{}, lateChecks:{}, ended:false, attendance:null, lastCourseCheck:0, purgeTimers:{}},
     rosterPublishTimer: null,
     archive: null,
     archiveSeq: 0,
@@ -1022,6 +1022,8 @@
       }
       else if(a === "signinPublish") publishSignin();
       else if(a === "signinAck") ackSignin();
+      else if(a === "latePublish") publishLateCheck();
+      else if(a === "lateAck") ackLateCheck();
       else if(a === "endCourse") endCourse();
       else if(a === "downloadAttendance") downloadAttendance();
       else if(a === "viewLastAttendance") showLastAttendance();
@@ -1743,6 +1745,7 @@
     var tm = extra.term || extra.grade || "";
     extra.term = tm; extra.grade = tm;
     state.live.signins = {};
+    state.live.lateChecks = {};
     state.live.presence = {};
     state.live.ended = false;
     cloud().setIdentity(role, room, name, extra);
@@ -1972,6 +1975,45 @@
     });
     return best;
   }
+  function registerLateCheck(p, row){
+    if(!p || !p.id) return;
+    if(!state.live.lateChecks[p.id]){
+      var dur = Number(p.duration) || 0;
+      var serverTs = (row && row.created_at) ? Date.parse(row.created_at) : NaN;
+      var baseTs = isFinite(serverTs) ? serverTs : (Number(p.ts) || serverNow());
+      var deadline = (isFinite(serverTs) && dur > 0) ? (serverTs + dur * 1000) : (Number(p.deadline) || (baseTs + dur * 1000));
+      state.live.lateChecks[p.id] = {id:p.id, signinId:p.signinId || "", duration:dur, deadline:deadline, ts:baseTs, rowId:(row && Number(row.id)) || 0, acked:{}};
+    }
+  }
+  function registerLateAck(p, silent, row){
+    if(!p || !p.id || !p.sid) return false;
+    var lt = state.live.lateChecks[p.id];
+    var ackTs = (row && row.created_at) ? Date.parse(row.created_at) : NaN;
+    if(!isFinite(ackTs)) ackTs = Number(p.ts) || serverNow();
+    if(!lt){ lt = state.live.lateChecks[p.id] = {id:p.id, signinId:"", duration:0, deadline:Number(p.deadline) || 0, ts:ackTs, rowId:(row && Number(row.id)) || 0, acked:{}}; }
+    // 已正常签到的学生不得计入迟到确认（双保险：前端禁用 + 接收端忽略）
+    var sg = (lt.signinId && state.live.signins[lt.signinId]) || latestSignin();
+    if(sg && sg.acked && sg.acked[p.sid]) return false;
+    if(lt.deadline && ackTs > lt.deadline + 5000) return false;
+    if(!lt.acked[p.sid]) lt.acked[p.sid] = {name:p.name || "", ts:ackTs, notified:!!silent};
+    return true;
+  }
+  function latestLateCheck(){
+    var best = null;
+    Object.keys(state.live.lateChecks).forEach(function(k){
+      var s = state.live.lateChecks[k];
+      if(!best || (s.ts || 0) > (best.ts || 0) || ((s.ts || 0) === (best.ts || 0) && (s.rowId || 0) > (best.rowId || 0))) best = s;
+    });
+    return best;
+  }
+  function settleAttendanceStatus(s, sg, lt){
+    var sid = String((s && s.学号) || "");
+    var raw = s && s.状态;
+    if(raw === "请假" || raw === "早退" || raw === "其他" || raw === "迟到") return raw;
+    if(sg && sg.acked && sg.acked[sid]) return "正常";
+    if(lt && lt.acked && lt.acked[sid]) return "迟到";
+    return "缺勤";
+  }
   function forceLeave(msg){
     cancelRosterPublish();
     var cur = liveIdentity();
@@ -2005,7 +2047,7 @@
     var p = ctrlPayload(r);
     if(!p || !p.t) return;
     id = id || liveIdentity() || {};
-    if((p.t === "signin" || p.t === "signinAck" || p.t === "ended") && !ctrlMatchesCourse(p, id)) return;
+    if((p.t === "signin" || p.t === "signinAck" || p.t === "lateCheck" || p.t === "lateAck" || p.t === "ended") && !ctrlMatchesCourse(p, id)) return;
     if(p.t === "presence"){
       if(id.role !== "teacher") return;
       var key = p.sid || ("n:" + (p.name || r.nickname || ""));
@@ -2033,6 +2075,30 @@
         }
         renderTeacherSignin();
       } else renderStudentSignin();
+      return;
+    }
+    if(p.t === "lateCheck"){
+      var isNewLate = !state.live.lateChecks[p.id];
+      registerLateCheck(p, r);
+      if(id.role === "student"){
+        var sgNow = latestSignin();
+        var alreadySigned = sgNow && sgNow.acked && sgNow.acked[String(id.sid || "")];
+        if(isNewLate && !alreadySigned) toast("老师发布了迟到确认（未签到的同学请在 " + (p.duration || "?") + " 秒内确认）");
+        renderStudentLateCheck();
+      } else renderTeacherLateCheck();
+      return;
+    }
+    if(p.t === "lateAck"){
+      var lateOk = registerLateAck(p, false, r);
+      if(!lateOk) return;
+      if(id.role === "teacher"){
+        var ltc = state.live.lateChecks[p.id];
+        if(ltc && ltc.acked[p.sid] && !ltc.acked[p.sid].notified){
+          ltc.acked[p.sid].notified = true;
+          toast((p.name || ltc.acked[p.sid].name || "学生") + " 已确认迟到");
+        }
+        renderTeacherLateCheck();
+      } else renderStudentLateCheck();
       return;
     }
     if(p.t === "hideDm"){
@@ -2080,6 +2146,8 @@
         if(!ctrlMatchesCourse(p, cur)) return;
         if(p.t === "signin") registerSignin(p, r);
         else if(p.t === "signinAck") registerSigninAck(p, true, r);
+        else if(p.t === "lateCheck") registerLateCheck(p, r);
+        else if(p.t === "lateAck") registerLateAck(p, true, r);
         else if(p.t === "hideDm" && p.id != null) state.live.hiddenDm[Number(p.id)] = true;
         else if(p.t === "ended") endedSeen = true;
       });
@@ -2088,8 +2156,8 @@
         forceLeave(cur.role === "student" ? "老师已结束本课程，你已被退出课堂" : "课程已结束，已退出课堂");
         return;
       }
-      if(cur.role === "teacher"){ renderPresence(); renderTeacherSignin(); refreshTeacherDmList(); }
-      else { renderStudentSignin(); refreshStudentDanmaku(); }
+      if(cur.role === "teacher"){ renderPresence(); renderTeacherSignin(); renderTeacherLateCheck(); refreshTeacherDmList(); }
+      else { renderStudentSignin(); renderStudentLateCheck(); refreshStudentDanmaku(); }
     }).catch(function(){});
   }
   function onlineList(){
@@ -2182,10 +2250,101 @@
     if(s.acked[id.sid]){ toast("你已经签到过了"); renderStudentSignin(); return; }
     s.acked[id.sid] = {name:id.nickname, ts:serverNow(), notified:true};
     renderStudentSignin();
-    sendControl({t:"signinAck", id:s.id, sid:id.sid, name:id.nickname, courseCreatedAt:id.courseCreatedAt || ""}).then(function(){ toast("签到成功"); }).catch(function(err){
+    sendControl({t:"signinAck", id:s.id, sid:id.sid, name:id.nickname, courseCreatedAt:id.courseCreatedAt || ""}).then(function(){
+      renderStudentLateCheck();
+      toast("签到成功");
+    }).catch(function(err){
       delete s.acked[id.sid];
       renderStudentSignin();
+      renderStudentLateCheck();
       toast((err && err.message) || "签到失败", "warn");
+    });
+  }
+  function renderTeacherLateCheck(){
+    var box = byId("cfLateBox"); if(!box) return;
+    var lt = latestLateCheck();
+    if(!lt){ box.innerHTML = '<div class="cf-empty">尚未发布迟到确认（课程末尾可发布，已正常签到的学生无法点击）</div>'; return; }
+    var sg = (lt.signinId && state.live.signins[lt.signinId]) || latestSignin();
+    var roster = currentTeacherRoster();
+    var names = [], count = 0;
+    if(roster.length){
+      roster.forEach(function(st){
+        var sid = String(st.学号);
+        if(st.状态 === "请假") return;
+        if(sg && sg.acked && sg.acked[sid]) return;
+        if(lt.acked[sid]){ count++; names.push(st.姓名); }
+      });
+    } else {
+      Object.keys(lt.acked).forEach(function(sid){
+        if(sg && sg.acked && sg.acked[sid]) return;
+        count++; names.push(lt.acked[sid].name || sid);
+      });
+    }
+    box.innerHTML = '<div class="cf-dm-row"><b>迟到确认 #' + esc(lt.id) + '</b> <span class="cf-sub" data-deadline="' + lt.deadline + '">' + fmtRemain(lt.deadline) + '</span></div>' +
+      '<div class="cf-dm-row"><span class="cf-dm-nick">已确认迟到 ' + count + ' 人</span><span class="cf-dm-text">' + (names.length ? esc(names.join("、")) : "暂无") + '</span></div>';
+  }
+  function renderStudentLateCheck(){
+    var box = byId("cfLateBox"); if(!box) return;
+    var id = liveIdentity();
+    if(!id || id.role !== "student") return;
+    var lt = latestLateCheck();
+    if(!lt){ box.innerHTML = ""; return; }
+    var sid = String(id.sid || "");
+    var sg = (lt.signinId && state.live.signins[lt.signinId]) || latestSignin();
+    if(sg && sg.acked && sg.acked[sid]){
+      box.innerHTML = '<div class="cf-signin done">✓ 你已正常签到，无需（也不能）点击迟到确认</div>';
+    } else if(lt.acked[sid]){
+      box.innerHTML = '<div class="cf-signin done">✓ 已确认迟到（' + esc(id.nickname) + '）</div>';
+    } else if(serverNow() <= lt.deadline){
+      box.innerHTML = '<div class="cf-signin"><b>老师发布了迟到确认</b> <span class="cf-sub" data-deadline="' + lt.deadline + '">' + fmtRemain(lt.deadline) + '</span> ' +
+        '<button type="button" class="cf-btn" data-cf-modal="lateAck">迟到确认</button></div>';
+    } else {
+      box.innerHTML = '<div class="cf-signin missed">迟到确认已截止（未签到且未确认迟到将记为缺勤/逃课）</div>';
+    }
+  }
+  function publishLateCheck(){
+    var id = liveIdentity();
+    if(!id || id.role !== "teacher"){ toast("仅教师可发布迟到确认", "warn"); return; }
+    var sg = latestSignin();
+    if(!sg){ toast("请先发布签到，再在课程末尾发布迟到确认", "warn"); return; }
+    var durEl = byId("cfLateDur");
+    var d = parseInt(durEl ? durEl.value : "", 10);
+    if(!(d >= 10 && d <= 600)){ toast("迟到确认时长应为 10–600 秒", "warn"); return; }
+    var nowTs = serverNow();
+    var lt = {t:"lateCheck", id:"lt" + Date.now(), signinId:sg.id, duration:d, deadline:nowTs + d * 1000, ts:nowTs, courseCreatedAt:id.courseCreatedAt || ""};
+    registerLateCheck(lt);
+    renderTeacherLateCheck();
+    sendControl(lt).then(function(rows){
+      var row = rows && rows[0];
+      if(row && row.created_at && state.live.lateChecks[lt.id]){
+        var sts = Date.parse(row.created_at);
+        if(isFinite(sts)){
+          state.live.lateChecks[lt.id].ts = sts;
+          state.live.lateChecks[lt.id].deadline = sts + d * 1000;
+          state.live.lateChecks[lt.id].rowId = Number(row.id) || 0;
+        }
+      }
+      toast("迟到确认已发布，未正常签到的学生可点击确认迟到");
+    }).catch(function(err){ toast((err && err.message) || "发布迟到确认失败", "warn"); });
+  }
+  function ackLateCheck(){
+    var id = liveIdentity();
+    if(!id || id.role !== "student" || !id.sid){ toast("请以学生身份进入课堂", "warn"); return; }
+    var lt = latestLateCheck(); if(!lt){ toast("当前没有迟到确认", "warn"); return; }
+    var sg = (lt.signinId && state.live.signins[lt.signinId]) || latestSignin();
+    if(sg && sg.acked && sg.acked[String(id.sid)]){
+      toast("你已正常签到，不能点击迟到确认", "warn");
+      renderStudentLateCheck();
+      return;
+    }
+    if(serverNow() > lt.deadline){ toast("迟到确认已截止", "warn"); renderStudentLateCheck(); return; }
+    if(lt.acked[id.sid]){ toast("你已确认过迟到"); renderStudentLateCheck(); return; }
+    lt.acked[id.sid] = {name:id.nickname, ts:serverNow(), notified:true};
+    renderStudentLateCheck();
+    sendControl({t:"lateAck", id:lt.id, sid:id.sid, name:id.nickname, courseCreatedAt:id.courseCreatedAt || ""}).then(function(){ toast("已登记为迟到"); }).catch(function(err){
+      delete lt.acked[id.sid];
+      renderStudentLateCheck();
+      toast((err && err.message) || "迟到确认失败", "warn");
     });
   }
   function cleanupCourseCloud(id){
@@ -2496,20 +2655,25 @@
   function renderAttendanceModal(att, title){
     var rows = att.记录 || [];
     var normal = rows.filter(function(r){ return r.状态 === "正常"; }).length;
+    var late = rows.filter(function(r){ return r.状态 === "迟到"; }).length;
     var leave = rows.filter(function(r){ return r.状态 === "请假"; }).length;
     var absent = rows.filter(function(r){ return r.状态 === "缺勤"; }).length;
-    var other = rows.length - normal - leave - absent;
+    var other = rows.length - normal - late - leave - absent;
     var tm = att.学期 || att.年级 || "";
     var body = '<p class="cf-sub">' + esc(tm ? tm + " · " : "") + esc(att.课程 || "") +
       (att.课程号 ? " · 课程号 " + esc(att.课程号) : "") +
       (att.教师 ? " · 教师 " + esc(att.教师) : "") +
       (att.签到 ? " · 签到 " + esc(att.签到) : "") + '</p>' +
-      '<p class="cf-sub">共 ' + rows.length + ' 人：已签到 ' + normal + ' / 请假 ' + leave + ' / 缺勤 ' + absent +
-      (other ? (' / 其他手动标记 ' + other) : '') +
+      '<p class="cf-sub">共 ' + rows.length + ' 人：正常 ' + normal + ' / 迟到 ' + late + ' / 请假（正常缺课）' + leave + ' / 缺勤（逃课/未请假）' + absent +
+      (other ? (' / 其他 ' + other) : '') +
       (att.本节题数 ? (' · 本节随堂题 ' + att.本节题数 + ' 道（已累计至学期统计）') : '') + '</p>' +
       '<div class="cf-table-scroll"><table class="cf-table"><thead><tr><th>学号</th><th>姓名</th><th>状态</th><th>备注</th></tr></thead><tbody>' +
       rows.map(function(r){
-        var label = r.状态 === "正常" ? "正常（已签到）" : r.状态;
+        var label = r.状态 === "正常" ? "正常（已签到）"
+          : r.状态 === "迟到" ? "迟到"
+          : r.状态 === "请假" ? "请假（正常缺课）"
+          : r.状态 === "缺勤" ? "缺勤（逃课/未请假）"
+          : r.状态;
         return "<tr><td>" + esc(r.学号) + "</td><td>" + esc(r.姓名) + "</td><td>" + esc(label) + "</td><td>" + esc(r.备注) + "</td></tr>";
       }).join("") + "</tbody></table></div>";
     openModal(title || "考勤名单", body,
@@ -2534,11 +2698,9 @@
     }
     var endBtn = document.querySelector('#cfModal [data-cf-modal="endCourse"]');
     if(endBtn){ endBtn.disabled = true; endBtn.textContent = "结算考勤与答题…"; }
+    var lt = latestLateCheck();
     var rows = roster.map(function(s){
-      var st;
-      if(s.状态 === "请假" || s.状态 === "迟到" || s.状态 === "早退" || s.状态 === "其他") st = s.状态;
-      else if(sg.acked[String(s.学号)]) st = "正常";
-      else st = "缺勤";
+      var st = settleAttendanceStatus(s, sg, lt);
       return {序号:s.序号, 学号:s.学号, 姓名:s.姓名, 专业:s.专业, 状态:st, 备注:s.备注 || ""};
     });
     roster.forEach(function(s, i){ s.状态 = rows[i].状态; });
@@ -2589,10 +2751,11 @@
       stopLiveSync();
       clearLocalCourse(id.room);
       var normal = rows.filter(function(r){ return r.状态 === "正常"; }).length;
+      var late = rows.filter(function(r){ return r.状态 === "迟到"; }).length;
       var leave = rows.filter(function(r){ return r.状态 === "请假"; }).length;
       var absent = rows.filter(function(r){ return r.状态 === "缺勤"; }).length;
       renderAttendanceModal(att, "考勤名单 · 课程已结束（已退出教师端）");
-      toast("已生成考勤名单并累计学期统计（正常 " + normal + " / 请假 " + leave + " / 缺勤 " + absent + (quiz.failed ? "；部分答题汇总读取失败" : ("；随堂题 " + sessRec.totalQ + " 道")) + "）");
+      toast("已生成考勤名单并累计学期统计（正常 " + normal + " / 迟到 " + late + " / 请假 " + leave + " / 缺勤 " + absent + (quiz.failed ? "；部分答题汇总读取失败" : ("；随堂题 " + sessRec.totalQ + " 道")) + "）");
     });
   }
   function downloadAttendance(){
@@ -2817,10 +2980,10 @@
     }
     checkCourseActive(false);
     if(byId("cfOnlineCount")) renderPresence();
-    if(byId("cfSigninBox")){
+    if(byId("cfSigninBox") || byId("cfLateBox")){
       var id = liveIdentity();
-      if(id && id.role === "teacher") renderTeacherSignin();
-      else if(id && id.role === "student") renderStudentSignin();
+      if(id && id.role === "teacher"){ renderPresence(); renderTeacherSignin(); renderTeacherLateCheck(); }
+      else if(id && id.role === "student"){ renderStudentSignin(); renderStudentLateCheck(); }
     }
   }
   function openLivePanel(){
@@ -2841,6 +3004,9 @@
       '<div class="cf-inline-form"><label class="cf-field"><span>签到时长（秒）</span><input id="cfSigninDur" type="number" min="10" max="600" value="30"></label>' +
       '<button type="button" class="cf-btn" data-cf-modal="signinPublish">发布签到</button></div>' +
       '<div id="cfSigninBox" class="cf-live-list"><div class="cf-empty">尚未发布签到</div></div>' +
+      '<div class="cf-inline-form"><label class="cf-field"><span>迟到确认时长（秒）</span><input id="cfLateDur" type="number" min="10" max="600" value="30"></label>' +
+      '<button type="button" class="cf-btn ghost" data-cf-modal="latePublish">发布迟到确认</button></div>' +
+      '<div id="cfLateBox" class="cf-live-list"><div class="cf-empty">尚未发布迟到确认（课程末尾可发布，已正常签到的学生无法点击）</div></div>' +
       '<h4 class="cf-h4">发布随堂题</h4>' +
       '<label class="cf-field"><span>题干</span><textarea id="cfQStem" rows="2" maxlength="500" placeholder="例如：需求分析阶段的核心产出是什么？"></textarea></label>' +
       '<label class="cf-field"><span>选项（每行一个，A/B/C/D）</span><textarea id="cfQOpts" rows="4" placeholder="需求规格说明书&#10;项目计划&#10;测试报告&#10;用户手册"></textarea></label>' +
@@ -2858,6 +3024,7 @@
     startLiveTick();
     renderPresence();
     renderTeacherSignin();
+    renderTeacherLateCheck();
     var mb = state.modal.querySelector(".cf-modal-body");
     mb.addEventListener("click", function(e){
       var t = e.target;
@@ -2968,6 +3135,7 @@
       '<div class="cf-live-head"><span class="cf-badge">学生端</span> ' + courseHeaderHtml(id) + ' · ' + esc(id.nickname) +
         (id.sid ? "（" + esc(id.sid) + "）" : "") + '</div>' +
       '<div id="cfSigninBox" class="cf-live-list"></div>' +
+      '<div id="cfLateBox" class="cf-live-list"></div>' +
       '<label class="cf-field"><span>发送弹幕到教师端</span><input id="cfLiveDmText" type="text" maxlength="200" placeholder="输入弹幕，回车发送"></label>' +
       '<button type="button" class="cf-btn" data-cf-modal="liveSend">发送弹幕</button>' +
       '<h4 class="cf-h4">课堂弹幕（与教师端、其他同学互通）</h4><div id="cfLiveDmFeed" class="cf-live-list"><div class="cf-empty">加载中…</div></div>' +
@@ -2977,6 +3145,7 @@
     if(state.live.degraded) showSyncBanner();
     refreshStudentDanmaku();
     renderStudentSignin();
+    renderStudentLateCheck();
     state.live.currentQ = 0;
     if(state.live.lastQuestion) showIncomingQuestion(state.live.lastQuestion);
     var f = byId("cfLiveDmText");
@@ -3515,6 +3684,7 @@
     termSummaryCsv: termSummaryCsv,
     loadTermRecords: loadTermRecords,
     saveTermRecord: saveTermRecord,
+    settleAttendanceStatus: settleAttendanceStatus,
     maskId: maskId,
     startLiveSync: startLiveSync,
     getLiveState: function(){ return state.live; },

@@ -1046,6 +1046,24 @@ function loadClassFlowCloud() {
     eq(parsed[0].students[0].s, "2303408001");
   });
 
+  await test("考勤结算：迟到确认与正常签到/请假/逃课优先级", async () => {
+    const sg = { acked: { "2503408001": { name: "甲" } } };
+    const lt = { acked: { "2503408001": { name: "甲" }, "2503408002": { name: "乙" }, "2503408003": { name: "丙" } } };
+    // 已正常签到者即使收到迟到确认也必须是「正常」
+    eq(CF.settleAttendanceStatus({ 学号: "2503408001", 状态: "正常" }, sg, lt), "正常");
+    // 未签到但按了迟到确认 -> 迟到
+    eq(CF.settleAttendanceStatus({ 学号: "2503408002", 状态: "正常" }, sg, lt), "迟到");
+    // 请假保持请假（正常缺课）
+    eq(CF.settleAttendanceStatus({ 学号: "2503408003", 状态: "请假" }, sg, lt), "请假");
+    // 未签到、未确认迟到、未请假 -> 缺勤（逃课）
+    eq(CF.settleAttendanceStatus({ 学号: "2503408004", 状态: "正常" }, sg, lt), "缺勤");
+    // 手动早退/其他保留
+    eq(CF.settleAttendanceStatus({ 学号: "2503408005", 状态: "早退" }, sg, lt), "早退");
+    eq(CF.settleAttendanceStatus({ 学号: "2503408006", 状态: "其他" }, sg, lt), "其他");
+    // 未发布迟到确认时（lt=null）未签到且未请假 -> 缺勤
+    eq(CF.settleAttendanceStatus({ 学号: "2503408002", 状态: "正常" }, sg, null), "缺勤");
+  });
+
   console.log("\n结果：通过 " + pass + "，失败 " + fail);
   process.exit(fail ? 1 : 0);
 })();
