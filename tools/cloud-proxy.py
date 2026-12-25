@@ -13,17 +13,30 @@
 依赖：仅 Python 标准库。手机/其他电脑需与教师电脑同一局域网（必要时放行防火墙）。
 """
 import os
+import posixpath
 import sys
 import urllib.request
 import urllib.error
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlunparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UPSTREAM = "https://isad-classflow.app.workbuddy.host"
 INJECT = b"<script>window.CF_CLOUD_ENDPOINT=location.origin;</script>"
 HOP = {"host", "origin", "referer", "connection", "content-length", "accept-encoding",
        "transfer-encoding", "keep-alive", "proxy-connection", "upgrade"}
+
+
+def normalize_cloud_path(raw_path):
+    """规范化请求路径；仅当规范化后仍位于 /.cloud 或 /.cloud/ 下时返回该路径，否则返回 None。"""
+    parsed = urlparse(raw_path)
+    decoded = unquote(parsed.path or "")
+    if "\\" in decoded or "\x00" in decoded:
+        return None
+    norm = posixpath.normpath(decoded)
+    if norm == "/.cloud" or norm.startswith("/.cloud/"):
+        return urlunparse(("", "", norm, "", parsed.query, ""))
+    return None
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -74,13 +87,21 @@ class Handler(SimpleHTTPRequestHandler):
         return urlparse(self.path).path.startswith("/.cloud")
 
     def _static(self, head):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         fs = self.translate_path(self.path)
         if os.path.isdir(fs):
+            if not path.endswith("/"):
+                loc = path + "/" + (("?" + parsed.query) if parsed.query else "")
+                self.send_response(301)
+                self.send_header("Location", loc)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             fs_index = os.path.join(fs, "index.html")
         else:
             fs_index = fs
-        if path.endswith(".html") or path.endswith("/") or fs_index.endswith(".html"):
+        if path.endswith(".html") or path.endswith("/"):
             if os.path.isfile(fs_index) and fs_index.endswith(".html"):
                 try:
                     with open(fs_index, "rb") as f:
@@ -104,9 +125,23 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def _proxy(self, method):
-        length = int(self.headers.get("Content-Length") or 0)
+        target_path = normalize_cloud_path(self.path)
+        if target_path is None:
+            self.send_error(403, "Forbidden proxy path")
+            return
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            self.send_error(411, "Chunked transfer encoding is not supported")
+            return
+        raw_len = self.headers.get("Content-Length")
+        try:
+            length = int(raw_len) if raw_len is not None and raw_len != "" else 0
+            if length < 0:
+                raise ValueError("negative")
+        except ValueError:
+            self.send_error(400, "Invalid Content-Length")
+            return
         body = self.rfile.read(length) if length > 0 else None
-        url = UPSTREAM + self.path
+        url = UPSTREAM + target_path
         req = urllib.request.Request(url, data=body, method=method)
         for k, v in self.headers.items():
             if k.lower() in HOP:

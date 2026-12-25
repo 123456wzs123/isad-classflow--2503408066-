@@ -722,6 +722,243 @@ function loadClassFlowCloud() {
     eq(row.length, 1);
   });
 
+  await test("云端权限：create/finish/delete/purge 拒绝未授权调用，带口令放行", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const ops = [];
+    function chain() {
+      const q = {};
+      ["select", "eq", "gt", "order", "limit", "in", "delete", "update", "insert"].forEach((m) => {
+        q[m] = (...args) => { ops.push([m, ...args]); return q; };
+      });
+      q.then = (res, rej) => Promise.resolve({ data: [{ id: 1, created_at: new Date().toISOString() }] }).then(res, rej);
+      return q;
+    }
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from() { return chain(); } } }; } };
+    const course = { grade: "2025", course: "C01", name: "测试", teacher: "师" };
+    for (const [label, fn] of [
+      ["createCourse", () => CFC.createCourse(course)],
+      ["finishCourse", () => CFC.finishCourse(course)],
+      ["deleteCourse", () => CFC.deleteCourse(course)],
+      ["purgeCatalogCourse", () => CFC.purgeCatalogCourse("2025/C01")],
+      ["purgeRoom", () => CFC.purgeRoom("2025/C01")]
+    ]) {
+      let rejected = false;
+      try { await fn(); } catch (e) { rejected = /仅教师/.test(e.message); }
+      eq(rejected, true, label + " 应拒绝未授权调用");
+    }
+    const created = await CFC.createCourse(course, CFC.config.teacherCode);
+    eq(created.length, 1);
+    await CFC.deleteCourse(course, CFC.config.teacherCode);
+  });
+
+  await test("云端隔离：hideDanmaku 与 withdrawQuestion 限定当前房间，选项最多 4 个", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const calls = [];
+    function chain() {
+      const q = {};
+      ["select", "eq", "update", "insert"].forEach((m) => {
+        q[m] = (...args) => { calls.push([m, ...args]); return q; };
+      });
+      q.then = (res, rej) => Promise.resolve({ data: [{ id: 7 }] }).then(res, rej);
+      return q;
+    }
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from() { return chain(); } } }; } };
+    CFC.setIdentity("teacher", "ROOM_A", "师");
+    await CFC.hideDanmaku(7);
+    await CFC.withdrawQuestion(7);
+    const roomEqs = calls.filter((c) => c[0] === "eq" && c[1] === "room" && c[2] === "ROOM_A");
+    eq(roomEqs.length, 2, "hideDanmaku 与 withdrawQuestion 均应限定 room");
+    let rejected = false;
+    try { await CFC.publishQuestion({ stem: "Q", options: ["A", "B", "C", "D", "E"], answer_index: 0 }); }
+    catch (e) { rejected = /最多支持 4 个选项/.test(e.message); }
+    eq(rejected, true);
+  });
+
+  await test("云端查重：submitAnswer 按 display_name 过滤（突破 500 行上限）", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const calls = [];
+    function chain() {
+      const q = {};
+      ["select", "eq", "limit", "insert"].forEach((m) => {
+        q[m] = (...args) => { calls.push([m, ...args]); return q; };
+      });
+      q.then = (res, rej) => Promise.resolve({ data: [] }).then(res, rej);
+      return q;
+    }
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from() { return chain(); } } }; } };
+    CFC.setIdentity("student", "T1", "小明", { sid: "2503408001" });
+    await CFC.submitAnswer(5, 1);
+    const hasDisplayFilter = calls.some((c) => c[0] === "eq" && c[1] === "display_name" && c[2] === "小明（2503408001）");
+    eq(hasDisplayFilter, true, "查重查询必须按 display_name 过滤");
+  });
+
+  await test("云端目录缓存：二次 fetchCourses 增量拉取 id > cursor", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const P = "\u0001CF:";
+    const store = [
+      { id: 1, room: "__catalog__", content: P + JSON.stringify({ t: "course", id: "G1/C1", grade: "G1", course: "C1", name: "课1", teacher: "师", created_at: "t1" }) }
+    ];
+    const gtSeen = [];
+    function chain() {
+      let room = null, gt = 0, lim = 100;
+      const q = {};
+      q.select = () => q;
+      q.eq = (col, val) => { if (col === "room") room = val; return q; };
+      q.gt = (col, val) => { if (col === "id") { gt = Number(val) || 0; gtSeen.push(gt); } return q; };
+      q.order = () => q;
+      q.limit = (n) => { lim = Number(n) || 100; return q; };
+      q.then = (res, rej) => Promise.resolve({ data: store.filter((r) => r.room === room && r.id > gt).sort((a, b) => a.id - b.id).slice(0, lim) }).then(res, rej);
+      return q;
+    }
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from() { return chain(); } } }; } };
+    eq((await CFC.fetchCourses()).length, 1);
+    store.push({ id: 2, room: "__catalog__", content: P + JSON.stringify({ t: "course", id: "G1/C2", grade: "G1", course: "C2", name: "课2", teacher: "师", created_at: "t2" }) });
+    const list2 = await CFC.fetchCourses();
+    eq(list2.map((x) => x.id), ["G1/C1", "G1/C2"]);
+    eq(gtSeen, [0, 1], "第二次查询应从游标 1 增量拉取");
+  });
+
+  await test("云端清理：purgeCatalogCourse 分批删除（每批 <= 50）", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const P = "\u0001CF:";
+    const store = [];
+    for (let i = 1; i <= 120; i++) {
+      store.push({ id: i, room: "__catalog__", content: P + JSON.stringify({ t: "roster", room: "G1/C1", p: "r1", i: i - 1, n: 120, d: "x" }) });
+    }
+    const batchSizes = [];
+    function chain() {
+      let room = null, gt = 0, lim = 100;
+      const q = {};
+      q.select = () => q;
+      q.eq = (col, val) => { if (col === "room") room = val; return q; };
+      q.gt = (col, val) => { if (col === "id") gt = Number(val) || 0; return q; };
+      q.order = () => q;
+      q.limit = (n) => { lim = Number(n) || 100; return q; };
+      q.delete = () => q;
+      q.in = (col, vals) => { batchSizes.push(vals.length); return q; };
+      q.then = (res, rej) => Promise.resolve({ data: store.filter((r) => r.room === room && r.id > gt).sort((a, b) => a.id - b.id).slice(0, lim) }).then(res, rej);
+      return q;
+    }
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from() { return chain(); } } }; } };
+    const count = await CFC.purgeCatalogCourse("G1/C1", CFC.config.teacherCode);
+    eq(count, 120);
+    eq(batchSizes, [50, 50, 20]);
+  });
+
+  await test("云端会话：identity 写入 sessionStorage 而非 localStorage，无身份时 fetchDanmaku 返回空", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const written = { local: 0, session: 0 };
+    sandbox.localStorage.setItem = () => { written.local++; };
+    sandbox.sessionStorage.setItem = () => { written.session++; };
+    const CFC = sandbox.window.ClassFlowCloud;
+    CFC.setIdentity("student", "T1", "甲");
+    eq([written.local, written.session], [0, 1]);
+    CFC.clearIdentity();
+    eq(await CFC.fetchDanmaku(0), []);
+  });
+
+  await test("解析增强：CSV 引号内换行、分号引号、无表头首行含「专业」+ 学号不被吞", async () => {
+    const p1 = CF.parseText('学号,姓名,备注\n2503408001,张三,"第一行\n第二行"\n2503408002,李四,正常');
+    eq(p1.rows.length, 2);
+    eq(p1.rows[0][2], "第一行\n第二行");
+    eq(p1.lineNos, [2, 4]);
+    const p2 = CF.parseText('学号;姓名;备注\n2503408001;张三;"a;b"');
+    eq(p2.rows[0][2], "a;b");
+    const p3 = CF.parseText("2503408001,张三,信息专业");
+    eq(p3.hasHeader, false);
+    eq(p3.rows.length, 1);
+  });
+
+  await test("名单分片：保留专业字段 m 与全部 6 种状态", async () => {
+    const data = JSON.stringify([
+      { s: "2503408001", n: "张三", m: "信息资源管理", st: "迟到", r: "公交晚点" },
+      { s: "2503408002", n: "李四", m: "档案学", st: "早退" }
+    ]);
+    const rows = [{ id: 1, content: "\u0001CF:" + JSON.stringify({ t: "roster", p: "r1", i: 0, n: 1, d: data }) }];
+    const list = CF.parseRosterChunks(rows);
+    eq(list.map((s) => [s.专业, s.状态, s.备注]), [["信息资源管理", "迟到", "公交晚点"], ["档案学", "早退", ""]]);
+  });
+
+  await test("同步：stopLiveSync 后可见性事件不再触发 fetchDanmaku(0)", async () => {
+    const sandbox = loadClassFlowSandbox();
+    const CF = sandbox.window.ClassFlow;
+    let fetches = 0;
+    sandbox.window.ClassFlowCloud = {
+      config: { defaultRoom: "ISAD", pollMs: 50 },
+      getIdentity: () => ({ role: "student", room: "T1", nickname: "甲" }),
+      fetchDanmaku: () => { fetches++; return Promise.resolve([]); },
+      fetchQuestions: () => Promise.resolve([]),
+      poll: () => () => {}
+    };
+    CF.startLiveSync();
+    await new Promise((r) => setTimeout(r, 15));
+    const before = fetches;
+    // 模拟 stopLiveSync 状态（seeding=false, running=false）
+    CF.getLiveState().running = false;
+    CF.getLiveState().seeding = false;
+    (sandbox.document._listeners.visibilitychange || []).forEach((fn) => fn());
+    await new Promise((r) => setTimeout(r, 15));
+    eq(fetches, before, "running=false 时可见性事件不应补拉");
+  });
+
+  await test("mock 对齐：重复作答拒绝、学生不能 fetchAnswers、选项最多 4 个", async () => {
+    const c = createMockCloud();
+    c.setIdentity("teacher", "T1", "师");
+    await c.publishQuestion({ stem: "Q", options: ["A", "B"], answer_index: 0 });
+    let rejected = false;
+    try { await c.publishQuestion({ stem: "Q2", options: ["1", "2", "3", "4", "5"], answer_index: 0 }); }
+    catch (e) { rejected = /最多支持 4 个选项/.test(e.message); }
+    eq(rejected, true);
+    c.setIdentity("student", "T1", "小明", { sid: "2503408001" });
+    await c.submitAnswer(1, 0);
+    rejected = false;
+    try { await c.submitAnswer(1, 1); } catch (e) { rejected = /已提交/.test(e.message); }
+    eq(rejected, true, "mock 应拒绝重复作答");
+    rejected = false;
+    try { await c.fetchAnswers(1); } catch (e) { rejected = /仅教师/.test(e.message); }
+    eq(rejected, true, "mock 应拒绝学生查看答卷");
+  });
+
+  await test("云端清理句柄：beginCourseCleanup 在立即 clearIdentity 后仍按顺序完成清理", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const events = [];
+    function chain(table) {
+      const q = {};
+      q.insert = (p) => {
+        const tag = p.content ? JSON.parse(p.content.slice(4)).t : table;
+        events.push("insert:" + tag);
+        return q;
+      };
+      q.select = () => q;
+      q.eq = () => q;
+      q.gt = () => q;
+      q.order = () => q;
+      q.limit = () => q;
+      q.delete = () => { events.push("delete:" + table); return q; };
+      q.in = () => q;
+      q.then = (res, rej) => Promise.resolve({ data: [] }).then(res, rej);
+      return q;
+    }
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from(t) { return chain(t); } } }; } };
+    eq(CFC.beginCourseCleanup({ grade: "G1", course: "C1", teacher: "师" }, "G1/C1"), null, "未授权时应返回 null");
+    CFC.setIdentity("teacher", "G1/C1", "师");
+    const handle = CFC.beginCourseCleanup({ grade: "G1", course: "C1", teacher: "师" }, "G1/C1");
+    CFC.clearIdentity();
+    await handle.promise;
+    await handle.purgeDanmaku();
+    eq(events[0], "insert:courseEnded");
+    eq(events[1], "insert:courseDeleted");
+    eq(events.includes("delete:cf_answers"), true);
+    eq(events.includes("delete:cf_questions"), true);
+    eq(events[events.length - 1], "delete:cf_danmaku");
+  });
+
   console.log("\n结果：通过 " + pass + "，失败 " + fail);
   process.exit(fail ? 1 : 0);
 })();

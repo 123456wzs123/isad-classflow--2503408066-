@@ -36,7 +36,7 @@
 </style>
 </head>
 <body>
-<iframe id="app" src="index.html" title="ClassFlow 演示"></iframe>
+<iframe id="app" src="index.html?demo=1" title="ClassFlow 演示"></iframe>
 <div class="demo-badge">演示模式：本地 mock，不写生产云端 / 仓库</div>
 <div class="demo-panel" id="demoPanel">
   <div class="demo-head"><h4>演示助手</h4><button type="button" id="demoFold" class="demo-fold" aria-expanded="true" aria-controls="demoPanel">收起</button></div>
@@ -134,6 +134,9 @@
       config: { defaultRoom: 'ISAD', teacherCode: DEMO_TEACHER_CODE, pollMs: 2000 },
       ready: function () { return Promise.resolve(true); },
       getIdentity: function () { return identity; },
+      getServerOffset: function () { return 0; },
+      serverNow: function () { return Date.now(); },
+      invalidateCatalogCache: function () {},
       setIdentity: function (role, room, nick, extra) {
         identity = { role: role, room: (room || 'T1').trim(), nickname: nick };
         if (extra && typeof extra === 'object') {
@@ -146,6 +149,7 @@
       clearIdentity: function () { identity = null; },
       checkTeacherCode: function (code) { return String(code || '').trim() === DEMO_TEACHER_CODE; },
       sendDanmaku: function (text) {
+        if (!identity) return Promise.reject(new Error('请先进入课堂'));
         var row = { id: nextId('dm'), room: cloneRoom(), content: text, nickname: identity.nickname, visible: true, created_at: new Date().toISOString() };
         tables.dm.push(row);
         emit({ type: 'insert', table: 'dm', row: row });
@@ -153,11 +157,14 @@
       },
       fetchDanmaku: function (since, limit) {
         if (failing) return Promise.reject(new Error('demo 网络中断'));
+        if (!identity) return Promise.resolve([]);
         var n = parseInt(since, 10) || 0;
         return Promise.resolve(tables.dm.filter(function (r) { return r.room === cloneRoom() && r.id > n; }).slice(0, limit || 50));
       },
       hideDanmaku: function (id) {
-        applyPatch('dm', id, { visible: false });
+        if (!identity || identity.role !== 'teacher') return Promise.reject(new Error('仅教师可隐藏弹幕'));
+        var room = cloneRoom();
+        tables.dm.forEach(function (r) { if (r.room === room && r.id === Number(id)) r.visible = false; });
         emit({ type: 'update', table: 'dm', id: Number(id), patch: { visible: false } });
         return Promise.resolve([]);
       },
@@ -165,6 +172,7 @@
         if (!identity || identity.role !== 'teacher') return Promise.reject(new Error('仅教师可发布题目'));
         var opts = (q.options || []).map(function (o) { return String(o).trim(); }).filter(Boolean);
         if (opts.length < 2) return Promise.reject(new Error('至少需要两个选项'));
+        if (opts.length > 4) return Promise.reject(new Error('最多支持 4 个选项（A/B/C/D）'));
         var stored = opts.slice();
         var dur = parseInt(q.duration, 10);
         if (dur > 0) { dur = Math.max(5, Math.min(3600, dur)); stored.push({ __meta: 1, duration: dur, deadline: Date.now() + dur * 1000 }); }
@@ -177,27 +185,35 @@
       },
       fetchQuestions: function (since) {
         if (failing) return Promise.reject(new Error('demo 网络中断'));
+        if (!identity) return Promise.resolve([]);
         var n = parseInt(since, 10) || 0;
         return Promise.resolve(tables.qs.filter(function (r) { return r.room === cloneRoom() && r.published && r.id > n; }));
       },
       withdrawQuestion: function (id) {
-        applyPatch('qs', id, { published: false });
+        if (!identity || identity.role !== 'teacher') return Promise.reject(new Error('仅教师可撤回题目'));
+        var room = cloneRoom();
+        tables.qs.forEach(function (r) { if (r.room === room && r.id === Number(id)) r.published = false; });
         emit({ type: 'update', table: 'qs', id: Number(id), patch: { published: false } });
         return Promise.resolve([]);
       },
       submitAnswer: function (qid, choice) {
+        if (!identity) return Promise.reject(new Error('请先进入课堂'));
+        var id = parseInt(qid, 10), idx = parseInt(choice, 10);
+        if (!id || !(idx >= 0)) return Promise.reject(new Error('作答无效'));
         var dname = identity.sid ? (identity.nickname + '（' + identity.sid + '）') : identity.nickname;
-        var room = cloneRoom(), id = parseInt(qid, 10);
+        var room = cloneRoom();
         var mine = tables.ans.some(function (r) { return r.room === room && Number(r.question_id) === id && r.display_name === dname; });
         if (mine) return Promise.reject(new Error('你已提交过本题答案，不能重复作答或修改'));
-        var row = { id: nextId('ans'), question_id: id, room: room, display_name: dname, choice: parseInt(choice, 10), created_at: new Date().toISOString() };
+        var row = { id: nextId('ans'), question_id: id, room: room, display_name: dname, choice: idx, created_at: new Date().toISOString() };
         tables.ans.push(row);
         emit({ type: 'insert', table: 'ans', row: row });
         return Promise.resolve([clone(row)]);
       },
       fetchAnswers: function (qid) {
         if (failing) return Promise.reject(new Error('demo 网络中断'));
-        return Promise.resolve(tables.ans.filter(function (r) { return r.question_id === parseInt(qid, 10); }));
+        if (!identity || identity.role !== 'teacher') return Promise.reject(new Error('仅教师可查看答卷'));
+        var room = cloneRoom();
+        return Promise.resolve(tables.ans.filter(function (r) { return r.room === room && r.question_id === parseInt(qid, 10); }));
       },
       fetchRoomDanmaku: function (room, since, limit) {
         var n = parseInt(since, 10) || 0;
@@ -224,19 +240,25 @@
         if (failing) return Promise.reject(new Error('demo 网络中断'));
         return Promise.resolve(tables.dm.filter(function (row) { return row.room === '__catalog__'; }).sort(function (a, b) { return a.id - b.id; }).map(clone));
       },
-      createCourse: function (course) {
-        var entry = { id: String(course.grade).trim() + '/' + String(course.course).trim(), grade: String(course.grade).trim(), course: String(course.course).trim(), name: String(course.name).trim(), teacher: String(course.teacher).trim(), created_at: new Date().toISOString() };
-        entry.ended = false;
-        if (!tables.courses.some(function (c) { return c.id === entry.id; })) {
-          tables.courses.push(entry);
-          emit({ type: 'insert', table: 'courses', row: entry });
-          var crow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'course', id: entry.id, grade: entry.grade, course: entry.course, name: entry.name, teacher: entry.teacher, created_at: entry.created_at }), nickname: entry.teacher, visible: true, created_at: entry.created_at };
-          tables.dm.push(crow);
-          emit({ type: 'insert', table: 'dm', row: crow });
+      createCourse: function (course, authCode) {
+        var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
+        if (!ok) return Promise.reject(new Error('仅教师可创建课程'));
+        var entry = { id: String(course.grade).trim() + '/' + String(course.course).trim(), grade: String(course.grade).trim(), course: String(course.course).trim(), name: String(course.name).trim(), teacher: String(course.teacher).trim(), created_at: new Date().toISOString(), ended: false };
+        var existing = tables.courses.filter(function (c) { return c.id === entry.id; })[0];
+        if (existing) {
+          if (existing.ended) return Promise.reject(new Error('课程 ' + entry.id + ' 已结束，不能重复创建'));
+          return Promise.resolve([clone(existing)]);
         }
+        tables.courses.push(entry);
+        emit({ type: 'insert', table: 'courses', row: entry });
+        var crow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'course', id: entry.id, grade: entry.grade, course: entry.course, name: entry.name, teacher: entry.teacher, created_at: entry.created_at }), nickname: entry.teacher, visible: true, created_at: entry.created_at };
+        tables.dm.push(crow);
+        emit({ type: 'insert', table: 'dm', row: crow });
         return Promise.resolve([clone(entry)]);
       },
-      finishCourse: function (course) {
+      finishCourse: function (course, authCode) {
+        var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
+        if (!ok) return Promise.reject(new Error('仅教师可结束课程'));
         var id = String(course.grade).trim() + '/' + String(course.course).trim();
         tables.courses.forEach(function (c) { if (c.id === id) c.ended = true; });
         emit({ type: 'courseEnded', id: id });
@@ -245,7 +267,9 @@
         emit({ type: 'insert', table: 'dm', row: erow });
         return Promise.resolve([clone({ id: id, ended: true })]);
       },
-      deleteCourse: function (course) {
+      deleteCourse: function (course, authCode) {
+        var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
+        if (!ok) return Promise.reject(new Error('仅教师可删除课程'));
         var id = String(course.grade).trim() + '/' + String(course.course).trim();
         tables.courses = tables.courses.filter(function (c) { return c.id !== id; });
         emit({ type: 'courseDeleted', id: id });
@@ -254,13 +278,17 @@
         emit({ type: 'insert', table: 'dm', row: drow });
         return Promise.resolve([clone({ id: id, deleted: true })]);
       },
-      purgeCatalogCourse: function (room) {
+      purgeCatalogCourse: function (room, authCode) {
+        var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
+        if (!ok) return Promise.reject(new Error('仅教师可清理课程目录'));
         var r = String(room || '').trim();
         purgeCatalogRows(r);
         emit({ type: 'catalogPurge', room: r });
         return Promise.resolve([0]);
       },
-      purgeRoom: function (room, list) {
+      purgeRoom: function (room, list, authCode) {
+        var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
+        if (!ok) return Promise.reject(new Error('仅教师可清理课堂数据'));
         var r = String(room || '').trim();
         var keys = list && list.length ? list.slice() : ['cf_answers', 'cf_questions', 'cf_danmaku'];
         keys.forEach(function (t) {
@@ -270,6 +298,35 @@
         });
         emit({ type: 'purge', room: r, tables: keys });
         return Promise.resolve([0]);
+      },
+      beginCourseCleanup: function (course, room, authCode) {
+        var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
+        if (!ok) return null;
+        var id = String(course.grade).trim() + '/' + String(course.course).trim();
+        var r = String(room || id).trim();
+        var teacher = String(course.teacher || 'teacher');
+        tables.courses.forEach(function (c) { if (c.id === id) c.ended = true; });
+        emit({ type: 'courseEnded', id: id });
+        var erow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'courseEnded', id: id }), nickname: teacher, visible: true, created_at: new Date().toISOString() };
+        tables.dm.push(erow);
+        emit({ type: 'insert', table: 'dm', row: erow });
+        tables.courses = tables.courses.filter(function (c) { return c.id !== id; });
+        emit({ type: 'courseDeleted', id: id });
+        var drow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'courseDeleted', id: id }), nickname: teacher, visible: true, created_at: new Date().toISOString() };
+        tables.dm.push(drow);
+        emit({ type: 'insert', table: 'dm', row: drow });
+        purgeCatalogRows(r);
+        emit({ type: 'catalogPurge', room: r });
+        ['ans', 'qs'].forEach(function (key) { tables[key] = tables[key].filter(function (row) { return row.room !== r; }); });
+        emit({ type: 'purge', room: r, tables: ['cf_answers', 'cf_questions'] });
+        return {
+          promise: Promise.resolve(true),
+          purgeDanmaku: function () {
+            tables.dm = tables.dm.filter(function (row) { return row.room !== r; });
+            emit({ type: 'purge', room: r, tables: ['cf_danmaku'] });
+            return Promise.resolve([0]);
+          }
+        };
       },
       fetchCourses: function () {
         return Promise.resolve((tables.courses || []).map(function (c) { var x = clone(c); if (x.ended === undefined) x.ended = false; return x; }));
@@ -287,10 +344,11 @@
         return function () { stopped = true; clearInterval(timer); };
       }
     };
+    w.CF_STORAGE_PREFIX = 'demo_';
     w.ClassFlowCloud = mock;
     try {
       w.sessionStorage.setItem('isad_classflow_prompted_v1', '1');
-      w.sessionStorage.setItem('isad_classflow_github_token_v1', 'demo-token');
+      w.sessionStorage.setItem('demo_isad_classflow_github_token_v1', 'demo-token');
     } catch (e) {}
 
     // GitHub Contents API 演示桩：不写真实仓库
@@ -319,17 +377,22 @@
     // 每个动作后自动收起，避免面板遮挡弹窗右上角按钮
     function act(fn) { return function () { fn.apply(this, arguments); setFolded(true); }; }
     document.getElementById('seedAnswers').onclick = act(function () {
-      if (!tables.qs.length) { say('请先在教师端发布一道题'); return; }
-      var qid = tables.qs[tables.qs.length - 1].id;
-      var teacher = identity ? clone(identity) : { role: 'teacher', room: 'T1', nickname: '老师' };
+      var room = cloneRoom();
+      var roomQs = tables.qs.filter(function (q) { return q.room === room && q.published; });
+      if (!roomQs.length) { say('请先在当前课程的教师端发布一道题'); return; }
+      var qid = roomQs[roomQs.length - 1].id;
       var people = [['甲', 0], ['乙', 0], ['丙', 1], ['丁', 9]];
-      Promise.all(people.map(function (p) {
-        mock.setIdentity('student', teacher.room, p[0]);
-        return mock.submitAnswer(qid, p[1]);
-      })).then(function () {
-        mock.setIdentity(teacher.role, teacher.room, teacher.nickname, teacher);
-        say('已模拟 4 份作答（含 1 份无效），请在教师端点「答题统计」。');
+      var added = 0, skipped = 0;
+      people.forEach(function (p) {
+        var dname = p[0];
+        var exists = tables.ans.some(function (r) { return r.room === room && Number(r.question_id) === Number(qid) && r.display_name === dname; });
+        if (exists) { skipped++; return; }
+        var row = { id: nextId('ans'), question_id: Number(qid), room: room, display_name: dname, choice: p[1], created_at: new Date().toISOString() };
+        tables.ans.push(row);
+        emit({ type: 'insert', table: 'ans', row: row });
+        added++;
       });
+      say(added ? ('已模拟 ' + added + ' 份作答（含 1 份无效' + (skipped ? '，跳过重复 ' + skipped + ' 份' : '') + '），请在教师端点「答题统计」。') : '当前题目已存在全部 4 份模拟作答，未重复插入。');
     });
     document.getElementById('fillTeacher').onclick = act(function () {
       var d = frame.contentDocument;

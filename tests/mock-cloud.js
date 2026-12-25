@@ -37,6 +37,9 @@ function createMockCloud(opts) {
 
   return {
     config: { defaultRoom: room, pollMs: 20 },
+    getServerOffset: function () { return 0; },
+    serverNow: function () { return Date.now(); },
+    invalidateCatalogCache: function () {},
     // ---- 身份 ----
     ready: function () { return Promise.resolve(true); },
     getIdentity: function () { return identity; },
@@ -76,7 +79,8 @@ function createMockCloud(opts) {
     hideDanmaku: function (id) {
       return gate("hideDanmaku").then(function () {
         if (!identity || identity.role !== "teacher") throw new Error("仅教师可隐藏弹幕");
-        var row = tables.danmaku.filter(function (r) { return r.id === Number(id); })[0];
+        var room = currentRoom();
+        var row = tables.danmaku.filter(function (r) { return r.room === room && r.id === Number(id); })[0];
         if (row) row.visible = false;
         return row ? [clone({ id: row.id, visible: row.visible })] : [];
       });
@@ -90,6 +94,7 @@ function createMockCloud(opts) {
         if (!stem) throw new Error("题干不能为空");
         var opts = (q.options || []).map(function (o) { return trim(o).slice(0, 120); }).filter(Boolean);
         if (opts.length < 2) throw new Error("至少需要两个选项");
+        if (opts.length > 4) throw new Error("最多支持 4 个选项（A/B/C/D）");
         var stored = opts.slice();
         var dur = parseInt(q.duration, 10);
         if (dur > 0) { dur = Math.max(5, Math.min(3600, dur)); stored.push({ __meta: 1, duration: dur, deadline: Date.now() + dur * 1000 }); }
@@ -122,7 +127,8 @@ function createMockCloud(opts) {
     withdrawQuestion: function (id) {
       return gate("withdrawQuestion").then(function () {
         if (!identity || identity.role !== "teacher") throw new Error("仅教师可撤回题目");
-        var row = tables.questions.filter(function (r) { return r.id === Number(id); })[0];
+        var room = currentRoom();
+        var row = tables.questions.filter(function (r) { return r.room === room && r.id === Number(id); })[0];
         if (row) { row.published = false; row.updated_at = now(); }
         return row ? [clone({ id: row.id, published: row.published })] : [];
       });
@@ -134,15 +140,20 @@ function createMockCloud(opts) {
         if (!identity) throw new Error("请先进入课堂");
         var qid = parseInt(questionId, 10);
         var idx = parseInt(choice, 10);
-        if (!qid || idx < 0) throw new Error("作答无效");
-        var dname = identity.sid ? (identity.nickname + "（" + identity.sid + "）") : identity.nickname;
-        var row = { id: ++seq.answers, question_id: qid, room: currentRoom(), display_name: dname, choice: idx, created_at: now() };
+        if (!qid || !(idx >= 0)) throw new Error("作答无效");
+        var dname = trim(identity.sid ? (identity.nickname + "（" + identity.sid + "）") : identity.nickname);
+        if (!dname) throw new Error("缺少作答者身份");
+        var r = currentRoom();
+        var dup = tables.answers.some(function (x) { return x.room === r && x.question_id === qid && trim(x.display_name) === dname; });
+        if (dup) throw new Error("你已提交过本题答案，不能重复作答或修改");
+        var row = { id: ++seq.answers, question_id: qid, room: r, display_name: dname, choice: idx, created_at: now() };
         tables.answers.push(row);
         return [clone(row)];
       });
     },
     fetchAnswers: function (questionId) {
       return gate("fetchAnswers").then(function () {
+        if (!identity || identity.role !== "teacher") throw new Error("仅教师可查看答卷");
         return tables.answers
           .filter(function (r) { return r.room === currentRoom() && r.question_id === parseInt(questionId, 10); })
           .slice(0, 500)
