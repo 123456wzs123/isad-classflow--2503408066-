@@ -13,7 +13,7 @@
   var IMPORT_STATUSES = ["正常", "请假"];
   // shortcut: 在线心跳复用 cf_danmaku 作传输；改为 30s 心跳 + hydrateControls 2000 条窗口可覆盖约 33 分钟/30 人，超长课堂仍应迁移到独立表
   var PRESENCE_EVERY = 30000, PRESENCE_TTL = 90000;
-  var SIGNIN_MIN_SEC = 60, SIGNIN_MAX_SEC = 300, SIGNIN_MAX_COUNT = 2;
+  var SIGNIN_MIN_SEC = 60, SIGNIN_MAX_SEC = 300, SIGNIN_MAX_COUNT = 2, SIGNIN_RETRY_WINDOW_SEC = 300;
   var LAST_ATT_KEY = "isad_classflow_last_attendance_v1";
   var TERM_STATS_KEY = "isad_classflow_term_records_v1";
   var ANSWER_KEY = "isad_classflow_answer_keys_v1";
@@ -2191,16 +2191,43 @@
   function canPublishSignin(existingCount){
     return (Number(existingCount) || 0) < SIGNIN_MAX_COUNT;
   }
+  function sortedSignins(signinsMap){
+    return Object.keys(signinsMap || {}).map(function(k){ return signinsMap[k]; }).filter(Boolean)
+      .sort(function(a, b){ return (a.ts || 0) - (b.ts || 0) || (a.rowId || 0) - (b.rowId || 0); });
+  }
+  function signinRetryState(signinsMap, nowTs){
+    var list = sortedSignins(signinsMap);
+    var count = list.length;
+    if(count === 0) return {allowed:true, reason:"first", count:0, waitMs:0, remainMs:0, windowEnd:0};
+    if(count >= SIGNIN_MAX_COUNT) return {allowed:false, reason:"max", count:count, waitMs:0, remainMs:0, windowEnd:0};
+    var first = list[0];
+    var end = Number(first.deadline) || 0;
+    var windowEnd = end + SIGNIN_RETRY_WINDOW_SEC * 1000;
+    var now = Number(nowTs);
+    if(!isFinite(now)) now = serverNow();
+    if(end > 0 && now < end){
+      return {allowed:false, reason:"running", count:count, waitMs:end - now, remainMs:0, windowEnd:windowEnd};
+    }
+    if(end > 0 && now > windowEnd){
+      return {allowed:false, reason:"expired", count:count, waitMs:0, remainMs:0, windowEnd:windowEnd};
+    }
+    return {allowed:true, reason:"window", count:count, waitMs:0, remainMs:end > 0 ? Math.max(0, windowEnd - now) : 0, windowEnd:windowEnd};
+  }
   function renderTeacherSignin(){
     var box = byId("cfSigninBox"); if(!box) return;
-    var count = Object.keys(state.live.signins).length;
+    var rs = signinRetryState(state.live.signins, serverNow());
+    var count = rs.count;
     var pubBtn = document.querySelector('#cfModal [data-cf-modal="signinPublish"]');
     if(pubBtn){
-      pubBtn.disabled = !canPublishSignin(count);
-      pubBtn.textContent = count >= SIGNIN_MAX_COUNT ? ("发布签到（已达 " + count + "/" + SIGNIN_MAX_COUNT + "）") : ("发布签到（" + count + "/" + SIGNIN_MAX_COUNT + "）");
+      pubBtn.disabled = !rs.allowed;
+      if(rs.reason === "first") pubBtn.textContent = "发布签到（0/" + SIGNIN_MAX_COUNT + "）";
+      else if(rs.reason === "running") pubBtn.textContent = "第 1 次签到中（剩 " + Math.ceil(rs.waitMs / 1000) + " 秒）";
+      else if(rs.reason === "window") pubBtn.textContent = "发布第 2 次签到（窗口剩 " + Math.ceil(rs.remainMs / 1000) + " 秒）";
+      else if(rs.reason === "expired") pubBtn.textContent = "补发窗口已过（已超 5 分钟）";
+      else pubBtn.textContent = "发布签到（已达 " + count + "/" + SIGNIN_MAX_COUNT + "）";
     }
     var s = latestSignin();
-    if(!s){ box.innerHTML = '<div class="cf-empty">尚未发布签到（每节课最多发布 ' + SIGNIN_MAX_COUNT + ' 次，时长 1–5 分钟）</div>'; return; }
+    if(!s){ box.innerHTML = '<div class="cf-empty">尚未发布签到（每节课最多 2 次，时长 1–5 分钟；第 1 次结束后 5 分钟内可发第 2 次）</div>'; return; }
     var roster = currentTeacherRoster();
     var leave = 0, expected = 0, signed = 0, names = [], missing = [];
     roster.forEach(function(st){
@@ -2210,10 +2237,15 @@
       else missing.push(st.姓名);
     });
     var ackCount = Object.keys(s.acked).length;
+    var retryLine = "";
+    if(rs.reason === "running") retryLine = '<div class="cf-dm-row"><span class="cf-sub">第 1 次签到结束后 5 分钟内可发布第 2 次签到</span></div>';
+    else if(rs.reason === "window") retryLine = '<div class="cf-dm-row"><span class="cf-sub">可补发第 2 次签到：窗口剩余 ' + Math.ceil(rs.remainMs / 1000) + ' 秒</span></div>';
+    else if(rs.reason === "expired") retryLine = '<div class="cf-dm-row"><span class="cf-sub">第 1 次签到结束已超过 5 分钟，不能再发布第 2 次签到</span></div>';
     var summary = roster.length
       ? ("已签到 <b>" + signed + "</b> / 应到 <b>" + expected + "</b>（请假 " + leave + "）")
       : ("已签到 <b>" + ackCount + "</b> 人（名单未导入，无法统计应到人数）");
     box.innerHTML = '<div class="cf-dm-row"><b>签到 #' + esc(s.id) + '</b> <span class="cf-sub">第 ' + count + '/' + SIGNIN_MAX_COUNT + ' 次</span> <span class="cf-sub" data-deadline="' + s.deadline + '">' + fmtRemain(s.deadline) + '</span></div>' +
+      retryLine +
       '<div class="cf-dm-row"><span>' + summary + '</span></div>' +
       (roster.length ? '<div class="cf-dm-row"><span class="cf-dm-nick">已签到</span><span class="cf-dm-text">' + (names.length ? esc(names.join("、")) : "暂无") + '</span></div>' +
         '<div class="cf-dm-row"><span class="cf-dm-nick">未签到</span><span class="cf-dm-text">' + (missing.length ? esc(missing.join("、")) : "无") + '</span></div>' : "");
@@ -2237,8 +2269,14 @@
   function publishSignin(){
     var id = liveIdentity();
     if(!id || id.role !== "teacher"){ toast("仅教师可发布签到", "warn"); return; }
-    var count = Object.keys(state.live.signins).length;
-    if(!canPublishSignin(count)){ toast("本节课签到最多发布 " + SIGNIN_MAX_COUNT + " 次（已达上限）", "warn"); renderTeacherSignin(); return; }
+    var rs = signinRetryState(state.live.signins, serverNow());
+    if(!rs.allowed){
+      if(rs.reason === "running") toast("第 1 次签到尚未结束（剩余 " + Math.ceil(rs.waitMs / 1000) + " 秒），结束后 5 分钟内可发第 2 次", "warn");
+      else if(rs.reason === "expired") toast("第 1 次签到结束已超过 5 分钟，不能再发布第 2 次签到", "warn");
+      else toast("本节课签到最多发布 " + SIGNIN_MAX_COUNT + " 次（已达上限）", "warn");
+      renderTeacherSignin();
+      return;
+    }
     var durEl = byId("cfSigninDur");
     var d = validateSigninDuration(durEl ? durEl.value : "");
     if(!d){ toast("签到时长应为 " + SIGNIN_MIN_SEC + "–" + SIGNIN_MAX_SEC + " 秒（1–5 分钟）", "warn"); return; }
@@ -3704,6 +3742,7 @@
     settleAttendanceStatus: settleAttendanceStatus,
     validateSigninDuration: validateSigninDuration,
     canPublishSignin: canPublishSignin,
+    signinRetryState: signinRetryState,
     maskId: maskId,
     startLiveSync: startLiveSync,
     getLiveState: function(){ return state.live; },

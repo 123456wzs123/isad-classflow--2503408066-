@@ -30,10 +30,10 @@
   - 文件：`classflow.js`、`classflow-cloud.js`、`html教材/演示模式.html`、`tests/mock-cloud.js`、`tests/run-tests.js`、`09-现场演示脚本.md`
   - 行为：UI 与课程模型由「年级号」改为「学期（`term`）」（支持跨年级选课，兼容读取旧 `grade`）；结课自动累加本节课考勤与随堂题表现至 `localStorage` 并通过 `sendCatalogBatch` 写入 `sessionSum` 分片（`purgeCatalogCourse` 不误删）；支持按学期/课程汇总、导出 CSV/JSON 与清空本机记录
   - 验证：`npm test` 66/66；Playwright 2 节课跨年级累加实测通过（0 报错）
-- **feat(classflow): 新增「迟到确认」键并限制签到时长 1–5 分钟、最多发布 2 次（提交 `af291ca` 及本次提交）**
+- **feat(classflow): 新增「迟到确认」键并限制签到时长 1–5 分钟、最多发布 2 次、补发窗口 5 分钟（提交 `af291ca`、`8ca5465` 及本次提交）**
   - 文件：`classflow.js`、`tests/run-tests.js`、`09-现场演示脚本.md`、`08-AI交互过程证明.md`、`CHANGELOG.md`、`07-部署交付.md`
-  - 行为：新增 `lateCheck` / `lateAck` 与 `settleAttendanceStatus`（已正常签到者禁用并隐藏迟到按钮，结算层正常签到优先），清晰区分正常/迟到/请假（正常缺课）/缺勤（逃课/未请假）；签到与迟到确认时长统一改为 **60–300 秒（默认 60 秒）**；每节课签到**最多发布 2 次**（按钮显示 `X/2`，达上限禁用）
-  - 验证：`npm test` **68/68** 通过；Playwright 3 标签迟到确认实测通过（0 报错）
+  - 行为：新增 `lateCheck` / `lateAck` 与 `settleAttendanceStatus`（已正常签到者禁用并隐藏迟到按钮，结算层正常签到优先），清晰区分正常/迟到/请假（正常缺课）/缺勤（逃课/未请假）；签到与迟到确认时长统一改为 **60–300 秒（默认 60 秒）**；每节课签到**最多发布 2 次**，且新增 `signinRetryState` 控制**第 1 次签到结束后 5 分钟内**才允许发布第 2 次（未结束或超时按钮禁用并实时倒计时）
+  - 验证：`npm test` **69/69** 通过；Playwright 3 标签迟到确认实测通过（0 报错）
 
 ## 2026-12-20
 

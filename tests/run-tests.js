@@ -1077,6 +1077,27 @@ function loadClassFlowCloud() {
     eq(CF.canPublishSignin(3), false);
   });
 
+  await test("签到补发窗口：第 1 次结束后 5 分钟内可发第 2 次，未结束或超时拦截", async () => {
+    const end = 1000000;
+    const one = { s1: { id: "s1", ts: end - 60000, deadline: end, rowId: 1 } };
+    const two = { s1: { id: "s1", ts: end - 60000, deadline: end, rowId: 1 }, s2: { id: "s2", ts: end + 10000, deadline: end + 70000, rowId: 2 } };
+    eq(CF.signinRetryState({}, end).reason, "first");
+    eq(CF.signinRetryState({}, end).allowed, true);
+    // 进行中禁止连发
+    const rRun = CF.signinRetryState(one, end - 5000);
+    eq([rRun.allowed, rRun.reason, rRun.waitMs], [false, "running", 5000]);
+    // 刚结束 ~ 第 5 分钟整：允许
+    const rWin = CF.signinRetryState(one, end + 120000);
+    eq([rWin.allowed, rWin.reason, rWin.remainMs], [true, "window", 180000]);
+    eq(CF.signinRetryState(one, end + 300000).allowed, true);
+    // 超过 5 分钟：拒绝
+    const rExp = CF.signinRetryState(one, end + 300001);
+    eq([rExp.allowed, rExp.reason], [false, "expired"]);
+    // 已发 2 次：拒绝
+    const rMax = CF.signinRetryState(two, end + 120000);
+    eq([rMax.allowed, rMax.reason], [false, "max"]);
+  });
+
   console.log("\n结果：通过 " + pass + "，失败 " + fail);
   process.exit(fail ? 1 : 0);
 })();
