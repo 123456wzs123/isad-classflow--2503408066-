@@ -585,12 +585,17 @@
       ].map(csvCell).join(","));
     });
     var summary = {
+      schema_version: 1,
       课堂号: room, 日期: date,
+      隐私说明: "学号已掩码（前4后2）；昵称与答者已哈希（SHA-256前16位，不可用时回退FNV-1a）；姓名与备注仅供考勤核对",
       人数: roster.length, 弹幕数: dm.length, 题目数: qs.length, 作答数: ans.length,
       题目: qs.map(function(q){
         var rows = byQ[q.id] || [];
         var s = computeAnswerStats(rows, parseOptions(q.options).length || 4, keyOf(q.id));
-        return { 题目ID: q.id, 总作答: s.total, 有效: s.valid, 无效: s.invalid, 正确率: s.correctRate };
+        return {
+          题目ID: q.id, 总作答: s.total, 有效: s.valid, 无效: s.invalid,
+          各选项人数: s.counts, 各选项占比: s.percentages, 正确率: s.correctRate
+        };
       })
     };
     return {
@@ -837,15 +842,35 @@
   function ghPath(p){
     return (p || REPO_FILE).split("/").map(encodeURIComponent).join("/");
   }
-  function getOnlineSha(token, p){
+  function fromBase64(b64){
+    var bin = atob(String(b64 || "").replace(/\s+/g, ""));
+    if(typeof TextDecoder === "function"){
+      var bytes = new Uint8Array(bin.length);
+      for(var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder("utf-8").decode(bytes);
+    }
+    return decodeURIComponent(escape(bin));
+  }
+  function getOnlineFile(token, p){
     return fetch(GH_API + "/contents/" + ghPath(p) + "?ref=" + GH_BRANCH, {headers:ghHeaders(token)})
       .then(function(r){
-        if(r.status === 200) return r.json().then(function(j){ return j.sha || null; });
-        if(r.status === 404) return null;
+        if(r.status === 200){
+          return r.json().then(function(j){
+            var text = null;
+            if(j && typeof j.content === "string" && j.encoding === "base64"){
+              try { text = fromBase64(j.content); } catch(e){ text = null; }
+            }
+            return {sha: (j && j.sha) || null, content: text};
+          });
+        }
+        if(r.status === 404) return {sha: null, content: null};
         if(r.status === 401) throw new Error("令牌无效或已过期");
         if(r.status === 403) throw new Error("没有访问权限或请求过于频繁");
         throw new Error("HTTP " + r.status);
       });
+  }
+  function getOnlineSha(token, p){
+    return getOnlineFile(token, p).then(function(info){ return info.sha || null; });
   }
   function putOnline(token, text, sha, p, message){
     var payload = {message: message || "ClassFlow: 更新选课名单", content:toBase64(text), branch:GH_BRANCH};
@@ -855,8 +880,39 @@
     }).then(function(r){
       return r.json().then(function(j){
         var failed = (typeof r.status === "number") ? (r.status >= 400) : !r.ok;
-        if(failed) throw new Error(j.message || ("HTTP " + (r.status || "")));
+        if(failed){
+          var err = new Error((j && j.message) || ("HTTP " + (r.status || "")));
+          if(typeof r.status === "number") err.status = r.status;
+          throw err;
+        }
         return j;
+      });
+    });
+  }
+  function isConflictError(err){
+    return !!(err && (err.status === 409 || /\b409\b|does not match/i.test(String(err.message || ""))));
+  }
+  function uploadArchiveFile(token, file, base, deps){
+    var getFile = (deps && deps.getFile) || getOnlineFile;
+    var putFile = (deps && deps.putFile) || putOnline;
+    var msg = "ClassFlow 归档: " + base;
+    return getFile(token, file.path).then(function(info){
+      if(info && info.content !== null && info.content === file.text){
+        return {status:"skipped", retried:false};
+      }
+      return putFile(token, file.text, info ? info.sha : null, file.path, msg).then(function(){
+        return {status:"uploaded", retried:false};
+      }).catch(function(err){
+        if(!isConflictError(err)) throw err;
+        // 遇到 GitHub 409 sha 冲突时重拉最新状态重试 1 次；若远端内容已一致则跳过
+        return getFile(token, file.path).then(function(latest){
+          if(latest && latest.content !== null && latest.content === file.text){
+            return {status:"skipped", retried:true};
+          }
+          return putFile(token, file.text, latest ? latest.sha : null, file.path, msg).then(function(){
+            return {status:"uploaded", retried:true};
+          });
+        });
       });
     });
   }
@@ -3409,21 +3465,26 @@
     var status = byId("cfArchiveStatus");
     var files = archive.files.slice();
     var total = files.length;
-    var done = 0;
+    var uploaded = 0, skipped = 0;
     var btn = document.querySelector('#cfModal [data-cf-modal="archiveUpload"]');
     if(btn){ btn.disabled = true; btn.textContent = "上传中…"; }
     function next(){
       if(!files.length){
-        toast("归档完成：" + done + " 个文件");
-        if(status) status.textContent = "✓ 已上传 " + done + " 个文件";
+        var msg = "归档完成：上传 " + uploaded + " 个" + (skipped ? ("，跳过 " + skipped + " 个（内容未变）") : "");
+        toast(msg);
+        if(status) status.textContent = "✓ " + msg;
+        if(btn){ btn.disabled = false; btn.textContent = "重新归档"; }
         return;
       }
       var f = files.shift();
-      getOnlineSha(token, f.path).then(function(sha){
-        return putOnline(token, f.text, sha, f.path, "ClassFlow 归档: " + archive.base);
-      }).then(function(){
-        done++;
-        if(status) status.textContent = "已上传 " + done + "/" + total + "：" + f.path;
+      uploadArchiveFile(token, f, archive.base).then(function(res){
+        if(res && res.status === "skipped") skipped++;
+        else uploaded++;
+        if(status){
+          status.textContent = "进度 " + (uploaded + skipped) + "/" + total +
+            "（上传 " + uploaded + "，跳过 " + skipped + "）：" + f.path +
+            (res && res.retried ? " [409 已重试]" : "");
+        }
         next();
       }).catch(function(err){
         if(btn){ btn.disabled = false; btn.textContent = "上传归档"; }
@@ -3733,6 +3794,7 @@
     csvCell: csvCell,
     seedCursor: seedCursor,
     buildArchive: buildArchive,
+    uploadArchiveFile: uploadArchiveFile,
     buildSessionRecord: buildSessionRecord,
     computeTermSummary: computeTermSummary,
     parseSessionSummaryChunks: parseSessionSummaryChunks,

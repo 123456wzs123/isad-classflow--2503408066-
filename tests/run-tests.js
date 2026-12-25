@@ -1098,6 +1098,57 @@ function loadClassFlowCloud() {
     eq([rMax.allowed, rMax.reason], [false, "max"]);
   });
 
+  await test("归档增强：summary.json 含 schema_version/隐私说明/各选项人数与占比", async () => {
+    const v = CF.buildArchive({
+      room: "2026秋/C01", date: "2026-12-25",
+      questions: [{ id: 1, stem: "Q?", options: '["A","B","C","D"]', published: true }],
+      answers: [
+        { question_id: 1, display_name: "甲", choice: 0 },
+        { question_id: 1, display_name: "乙", choice: 0 },
+        { question_id: 1, display_name: "丙", choice: 1 },
+        { question_id: 1, display_name: "丁", choice: 9 }
+      ],
+      answerKeys: { "1": 0 }
+    }, () => "h");
+    const sum = JSON.parse(v.files[4].text);
+    eq(sum.schema_version, 1);
+    if (!sum.隐私说明) throw new Error("缺少隐私说明");
+    eq(sum.题目[0].各选项人数, [2, 1, 0, 0]);
+    eq(sum.题目[0].各选项占比, [67, 33, 0, 0]);
+    eq(sum.题目[0].正确率, 67);
+  });
+
+  await test("归档上传：内容未变跳过（幂等），409 冲突重取 sha 重试 1 次，非 409 直接失败", async () => {
+    const file = { path: "classroom-data/T/2026-12-25/summary.json", text: '{"a":1}' };
+    // 1. 内容一致 -> 跳过
+    let puts = 0;
+    const res1 = await CF.uploadArchiveFile("tok", file, "base/", {
+      getFile: () => Promise.resolve({ sha: "s1", content: '{"a":1}' }),
+      putFile: () => { puts++; return Promise.resolve({}); }
+    });
+    eq([res1.status, puts], ["skipped", 0]);
+    // 2. 409 冲突 -> 重取 sha 重试成功
+    let gets = 0, seenShas = [];
+    const res2 = await CF.uploadArchiveFile("tok", file, "base/", {
+      getFile: () => { gets++; return Promise.resolve({ sha: gets === 1 ? "old" : "fresh", content: '{"a":0}' }); },
+      putFile: (_t, _x, sha) => {
+        seenShas.push(sha);
+        if (seenShas.length === 1) { const e = new Error("sha does not match"); e.status = 409; return Promise.reject(e); }
+        return Promise.resolve({});
+      }
+    });
+    eq([res2.status, res2.retried, seenShas], ["uploaded", true, ["old", "fresh"]]);
+    // 3. 非 409（403）-> 不重试直接失败
+    let put3 = 0, failed403 = false;
+    try {
+      await CF.uploadArchiveFile("tok", file, "base/", {
+        getFile: () => Promise.resolve({ sha: "s1", content: '{"a":0}' }),
+        putFile: () => { put3++; const e = new Error("Forbidden"); e.status = 403; return Promise.reject(e); }
+      });
+    } catch (e) { failed403 = e.status === 403; }
+    eq([failed403, put3], [true, 1]);
+  });
+
   console.log("\n结果：通过 " + pass + "，失败 " + fail);
   process.exit(fail ? 1 : 0);
 })();
