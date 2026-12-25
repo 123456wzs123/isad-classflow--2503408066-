@@ -340,12 +340,25 @@
       }).select("id");
     }).then(unwrap);
   }
+  /* 批量写入课程目录控制行：同步鉴权并捕获昵称，供结课后立即 clearIdentity() 时安全上传学期汇总分片 */
+  function sendCatalogBatch(payloads, authCode){
+    if(!isAuthorizedTeacher(authCode)) return Promise.reject(new Error("仅教师可写入课程目录"));
+    var list = Array.isArray(payloads) ? payloads : [];
+    var nick = trim((state.identity && state.identity.nickname) || "teacher");
+    var p = Promise.resolve();
+    list.forEach(function(payload){
+      var content = CTRL_PREFIX + JSON.stringify(payload);
+      p = p.then(function(){ return _insertCatalogRaw(content, nick); });
+    });
+    return p;
+  }
+  function termOf(course){ return trim((course && (course.term || course.grade)) || ""); }
   function createCourse(course, authCode){
     if(!isAuthorizedTeacher(authCode)) return Promise.reject(new Error("仅教师可创建课程"));
-    var grade = trim(course && course.grade), code = trim(course && course.course);
+    var term = termOf(course), code = trim(course && course.course);
     var name = trim(course && course.name), teacher = trim(course && course.teacher);
-    if(!grade || !code || !name || !teacher) return Promise.reject(new Error("课程信息不完整"));
-    var entry = {t:"course", id: grade + "/" + code, grade: grade, course: code, name: name, teacher: teacher, created_at: new Date(serverNow()).toISOString()};
+    if(!term || !code || !name || !teacher) return Promise.reject(new Error("课程信息不完整"));
+    var entry = {t:"course", id: term + "/" + code, term: term, grade: term, course: code, name: name, teacher: teacher, created_at: new Date(serverNow()).toISOString()};
     var content = CTRL_PREFIX + JSON.stringify(entry);
     var sentAt = Date.now();
     return ensureClient().then(function(c){
@@ -409,9 +422,9 @@
   }
   function finishCourse(course, authCode){
     if(!isAuthorizedTeacher(authCode)) return Promise.reject(new Error("仅教师可结束课程"));
-    var grade = trim(course && course.grade), code = trim(course && course.course);
-    if(!grade || !code) return Promise.reject(new Error("课程信息不完整"));
-    var id = grade + "/" + code;
+    var term = termOf(course), code = trim(course && course.course);
+    if(!term || !code) return Promise.reject(new Error("课程信息不完整"));
+    var id = term + "/" + code;
     var content = CTRL_PREFIX + JSON.stringify({t:"courseEnded", id: id, ended_at: new Date(serverNow()).toISOString()});
     return _insertCatalogRaw(content, (course && course.teacher) || "teacher");
   }
@@ -427,7 +440,8 @@
         if(p.t === "courseDeleted"){ delete map[p.id]; return; }
         if(p.t === "courseEnded"){ if(map[p.id]) map[p.id].ended = true; return; }
         if(p.t !== "course" || map[p.id]) return;
-        map[p.id] = {id: p.id, grade: p.grade, course: p.course, name: p.name, teacher: p.teacher, created_at: p.created_at || "", ended: false};
+        var term = trim(p.term || p.grade || "");
+        map[p.id] = {id: p.id, term: term, grade: term, course: p.course, name: p.name, teacher: p.teacher, created_at: p.created_at || "", ended: false};
         if(order.indexOf(p.id) < 0) order.push(p.id);
       });
       return order.filter(function(id){ return !!map[id]; }).map(function(id){ return map[id]; });
@@ -435,9 +449,9 @@
   }
   function deleteCourse(course, authCode){
     if(!isAuthorizedTeacher(authCode)) return Promise.reject(new Error("仅教师可删除课程"));
-    var grade = trim(course && course.grade), code = trim(course && course.course);
-    if(!grade || !code) return Promise.reject(new Error("课程信息不完整"));
-    var content = CTRL_PREFIX + JSON.stringify({t:"courseDeleted", id: grade + "/" + code, deleted_at: new Date(serverNow()).toISOString()});
+    var term = termOf(course), code = trim(course && course.course);
+    if(!term || !code) return Promise.reject(new Error("课程信息不完整"));
+    var content = CTRL_PREFIX + JSON.stringify({t:"courseDeleted", id: term + "/" + code, deleted_at: new Date(serverNow()).toISOString()});
     return _insertCatalogRaw(content, (course && course.teacher) || "teacher");
   }
   /* 删除课程目录里属于该课程的历史行（建课/结束行与该课程的名单分片）；分批删除避免 URL 过长；保留 courseDeleted 标记 */
@@ -453,10 +467,10 @@
   /* 退课/删课清理句柄：同步鉴权后，按 finishCourse -> deleteCourse -> purge 顺序执行，即使调用方随即 clearIdentity() 也能完成 */
   function beginCourseCleanup(course, room, authCode){
     if(!isAuthorizedTeacher(authCode)) return null;
-    var grade = trim(course && course.grade), code = trim(course && course.course);
+    var term = termOf(course), code = trim(course && course.course);
     var teacher = trim((course && course.teacher) || "teacher");
-    var r = trim(room) || (grade && code ? (grade + "/" + code) : "");
-    var id = grade && code ? (grade + "/" + code) : r;
+    var r = trim(room) || (term && code ? (term + "/" + code) : "");
+    var id = term && code ? (term + "/" + code) : r;
     var endedMsg = CTRL_PREFIX + JSON.stringify({t:"courseEnded", id: id, ended_at: new Date(serverNow()).toISOString()});
     var delMsg = CTRL_PREFIX + JSON.stringify({t:"courseDeleted", id: id, deleted_at: new Date(serverNow()).toISOString()});
     var promise = _insertCatalogRaw(endedMsg, teacher).catch(function(){})
@@ -512,6 +526,7 @@
     fetchDanmakuLatest: fetchDanmakuLatest,
     fetchCatalogRows: fetchCatalogRows,
     sendCatalogControl: sendCatalogControl,
+    sendCatalogBatch: sendCatalogBatch,
     createCourse: createCourse,
     finishCourse: finishCourse,
     deleteCourse: deleteCourse,

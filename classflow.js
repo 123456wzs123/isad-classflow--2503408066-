@@ -14,6 +14,7 @@
   // shortcut: 在线心跳复用 cf_danmaku 作传输；改为 30s 心跳 + hydrateControls 2000 条窗口可覆盖约 33 分钟/30 人，超长课堂仍应迁移到独立表
   var PRESENCE_EVERY = 30000, PRESENCE_TTL = 90000;
   var LAST_ATT_KEY = "isad_classflow_last_attendance_v1";
+  var TERM_STATS_KEY = "isad_classflow_term_records_v1";
   var ANSWER_KEY = "isad_classflow_answer_keys_v1";
   var ANSWERED_KEY = "isad_classflow_answered_v1";
   var ROSTER_URL = "../%E9%80%89%E8%AF%BE%E5%90%8D%E5%8D%95.json";
@@ -644,8 +645,9 @@
   function hasRoster(){ return state.roster.学生.length > 0; }
   function courseHeaderHtml(id){
     id = id || liveIdentity() || {};
+    var term = id.term || id.grade || "";
     var parts = [];
-    if(id.grade) parts.push(esc(id.grade) + "级");
+    if(term) parts.push(esc(term));
     if(id.courseName) parts.push(esc(id.courseName));
     if(id.course) parts.push("课程号 " + esc(id.course));
     if(id.teacher) parts.push("教师 " + esc(id.teacher));
@@ -1023,6 +1025,7 @@
       else if(a === "endCourse") endCourse();
       else if(a === "downloadAttendance") downloadAttendance();
       else if(a === "viewLastAttendance") showLastAttendance();
+      else if(a === "termSummary") openTermSummaryFromModal();
       else if(a === "rosterManage"){ openRosterManage(); }
       else if(a === "refreshCourses"){ refreshCatalog().then(function(list){ renderCourseSelects(); toast(list.length ? ("已刷新课程列表（" + list.length + " 门）") : "暂无已创建课程"); }); }
       else if(a === "liveSend") sendLive();
@@ -1408,7 +1411,8 @@
     try { sessionStorage.removeItem(skey(LOCK_KEY)); } catch(e){}
   }
 
-  /* ---------------- 课程目录（年级号 / 课程号 / 课程名称 / 教师姓名） ---------------- */
+  /* ---------------- 课程目录（学期 / 课程号 / 课程名称 / 教师姓名） ---------------- */
+  function courseTerm(c){ return trim((c && (c.term || c.grade)) || ""); }
   function stopCatalogPoll(){
     if(state.live.catalogTimer){ clearInterval(state.live.catalogTimer); state.live.catalogTimer = null; }
   }
@@ -1429,17 +1433,17 @@
     return (state.live.courses || []).filter(function(c){ return !c.ended; });
   }
   function renderCourseSelects(){
-    var gradeSel = byId("cfSGrade"), courseSel = byId("cfSCourse");
-    if(!gradeSel || !courseSel) return;
+    var termSel = byId("cfSTerm"), courseSel = byId("cfSCourse");
+    if(!termSel || !courseSel) return;
     var courses = activeCourses();
-    var grades = [], seen = {};
-    courses.forEach(function(c){ if(c.grade && !seen[c.grade]){ seen[c.grade] = true; grades.push(c.grade); } });
-    var prevGrade = gradeSel.value;
-    gradeSel.innerHTML = grades.length ? grades.map(function(g){
-      return '<option value="' + esc(g) + '">' + esc(g) + '</option>';
-    }).join("") : '<option value="">暂无年级</option>';
-    if(prevGrade && seen[prevGrade]) gradeSel.value = prevGrade;
-    renderCoursesForGrade();
+    var terms = [], seen = {};
+    courses.forEach(function(c){ var tm = courseTerm(c); if(tm && !seen[tm]){ seen[tm] = true; terms.push(tm); } });
+    var prevTerm = termSel.value;
+    termSel.innerHTML = terms.length ? terms.map(function(tm){
+      return '<option value="' + esc(tm) + '">' + esc(tm) + '</option>';
+    }).join("") : '<option value="">暂无学期</option>';
+    if(prevTerm && seen[prevTerm]) termSel.value = prevTerm;
+    renderCoursesForTerm();
     renderTeacherCourseList();
   }
   /* 教师入口的已有课程管理：可删除不再使用的课程（写入 courseDeleted 并隐藏，学生端不再显示） */
@@ -1449,7 +1453,7 @@
     var courses = activeCourses();
     box.innerHTML = courses.length ? courses.map(function(c){
       return '<div class="cf-dm-row"><span class="cf-dm-nick">' + esc(c.name) + "</span>" +
-        '<span class="cf-dm-text">' + esc(c.grade + "级 · 课程号 " + c.course + " · 教师 " + c.teacher) + "</span>" +
+        '<span class="cf-dm-text">' + esc(courseTerm(c) + " · 课程号 " + c.course + " · 教师 " + c.teacher) + "</span>" +
         '<button type="button" class="cf-dm-hide" data-del-course="' + esc(c.id) + '">删除</button></div>';
     }).join("") : '<div class="cf-empty">暂无课程（学生端初始为空，教师创建课程后学生才可选择）</div>';
   }
@@ -1463,10 +1467,11 @@
       if(codeEl && typeof codeEl.focus === "function") codeEl.focus();
       return;
     }
-    if(!confirm("确定删除课程「" + c.name + "」（" + c.grade + "级 · 课程号 " + c.course + "）吗？删除后学生端将不再显示该课程。")) return;
+    var tm = courseTerm(c);
+    if(!confirm("确定删除课程「" + c.name + "」（" + tm + " · 课程号 " + c.course + "）吗？删除后学生端将不再显示该课程（已结算的学期统计会保留）。")) return;
     cancelPurgeTimer(cid);
     var p = (typeof cloud().deleteCourse === "function")
-      ? cloud().deleteCourse({grade:c.grade, course:c.course, teacher:c.teacher}, code)
+      ? cloud().deleteCourse({term:tm, grade:tm, course:c.course, teacher:c.teacher}, code)
       : Promise.resolve();
     p.then(function(){
       var jobs = [];
@@ -1483,11 +1488,11 @@
       toast((err && err.message) || "删除课程失败", "warn");
     });
   }
-  function renderCoursesForGrade(){
-    var gradeSel = byId("cfSGrade"), courseSel = byId("cfSCourse");
-    if(!gradeSel || !courseSel) return;
-    var grade = gradeSel.value;
-    var list = activeCourses().filter(function(c){ return c.grade === grade; });
+  function renderCoursesForTerm(){
+    var termSel = byId("cfSTerm"), courseSel = byId("cfSCourse");
+    if(!termSel || !courseSel) return;
+    var tm = termSel.value;
+    var list = activeCourses().filter(function(c){ return courseTerm(c) === tm; });
     courseSel.innerHTML = list.length ? list.map(function(c){
       return '<option value="' + esc(c.id) + '">' + esc(c.name + " · " + c.teacher + " · 课程号 " + c.course) + "</option>";
     }).join("") : '<option value="">暂无课程（请等待教师创建）</option>';
@@ -1665,12 +1670,13 @@
     });
   }
 
-  /* ---------------- 互动入口（教师创建/进入课程；学生选年级课程+学号） ---------------- */
+  /* ---------------- 互动入口（教师创建/进入课程；学生选学期课程+学号，支持跨年级选课） ---------------- */
   function openLiveEntry(defaultRole){
     if(!hasCloud()){ toast("互动模块未加载", "warn"); return; }
     var lock = readStudentLock();
     if(lock){
-      cloud().setIdentity("student", lock.room, lock.name, {sid:lock.sid, grade:lock.grade, course:lock.course, courseName:lock.courseName, teacher:lock.teacher, courseCreatedAt:lock.courseCreatedAt});
+      var lterm = lock.term || lock.grade || "";
+      cloud().setIdentity("student", lock.room, lock.name, {sid:lock.sid, term:lterm, grade:lterm, course:lock.course, courseName:lock.courseName, teacher:lock.teacher, courseCreatedAt:lock.courseCreatedAt});
       if(!state.live.running) startLiveSync();
       openLivePanel();
       return;
@@ -1678,24 +1684,27 @@
     var id = liveIdentity();
     if(id){ openLivePanel(); return; }
     var body =
-      '<p class="cf-sub">教师：凭口令创建/进入课程（年级号 + 课程号 + 课程名称 + 教师姓名）。学生：选择年级与课程（选项含课程名称、教师姓名、课程号），再输入该课程名单中的学号进入；进入后身份锁定，不可切换。</p>' +
+      '<p class="cf-sub">大学课程面向跨年级选课，不再限制年级号。教师：凭口令创建/进入课程（学期 + 课程号 + 课程名称 + 教师姓名）。学生：选择学期与课程，输入名单中的学号即可进入（进入后身份锁定）。</p>' +
       '<label class="cf-field"><span>身份</span><select id="cfLiveRole">' +
         '<option value="student">学生（进入课堂 / 签到 / 答题）</option>' +
         '<option value="teacher">教师（创建课程 / 导入名单 / 发布签到与题目）</option>' +
       '</select></label>' +
       '<div id="cfTeacherGate" hidden>' +
-        '<label class="cf-field"><span>年级号</span><input id="cfTGrade" type="text" maxlength="12" placeholder="例如：2025"></label>' +
+        '<label class="cf-field"><span>学期</span><input id="cfTTerm" type="text" maxlength="16" placeholder="例如：2026秋 或 2026-2027-1"></label>' +
         '<label class="cf-field"><span>课程号</span><input id="cfTCourse" type="text" maxlength="12" placeholder="例如：C01"></label>' +
         '<label class="cf-field"><span>课程名称</span><input id="cfTCourseName" type="text" maxlength="40" placeholder="例如：信息系统分析与设计"></label>' +
         '<label class="cf-field"><span>教师姓名</span><input id="cfTName" type="text" maxlength="20" placeholder="例如：张老师"></label>' +
         '<label class="cf-field"><span>教师口令</span><input id="cfTeacherCode" type="password" autocomplete="off" placeholder="教师演示口令"></label>' +
-        '<p class="cf-sub">教师口令仅用于本机切换角色，不写入云端、不作服务端安全鉴权。教师先创建/进入课程后才能导入名单；删除已有课程也需先填入正确口令。</p>' +
-        (loadLastAttendance() ? '<p class="cf-sub"><button type="button" class="cf-btn ghost" data-cf-modal="viewLastAttendance">查看上次考勤名单</button></p>' : '') +
+        '<p class="cf-sub">教师口令仅用于本机切换角色，不写入云端、不作服务端安全鉴权。删除课程或查看学期统计需先填入正确口令。</p>' +
+        '<p class="cf-sub">' +
+          '<button type="button" class="cf-btn ghost" data-cf-modal="termSummary">学期统计汇总</button>' +
+          (loadLastAttendance() ? ' <button type="button" class="cf-btn ghost" data-cf-modal="viewLastAttendance">查看上次考勤名单</button>' : '') +
+        '</p>' +
         '<p class="cf-sub">已有课程（学生端可见；输入上方教师口令后可删除不再使用的课程）：</p>' +
         '<div id="cfTCourseList" class="cf-live-list"><div class="cf-empty">加载中…</div></div>' +
       '</div>' +
       '<div id="cfStudentGate">' +
-        '<label class="cf-field"><span>年级号</span><select id="cfSGrade"></select></label>' +
+        '<label class="cf-field"><span>学期</span><select id="cfSTerm"></select></label>' +
         '<label class="cf-field"><span>课程（课程名称 · 教师姓名 · 课程号）</span><select id="cfSCourse"></select></label>' +
         '<p class="cf-sub" id="cfCourseHint">正在读取课程列表…</p>' +
         '<label class="cf-field"><span>学号（需在该课程名单中）</span><input id="cfSid" type="text" inputmode="numeric" maxlength="12" autocomplete="off" placeholder="例如：2503408001"></label>' +
@@ -1713,7 +1722,7 @@
       byId("cfStudentGate").hidden = isTeacher;
     }
     role.addEventListener("change", syncRoleGate);
-    byId("cfSGrade").addEventListener("change", renderCoursesForGrade);
+    byId("cfSTerm").addEventListener("change", renderCoursesForTerm);
     byId("cfSCourse").addEventListener("change", updateCourseHint);
     var entryBody = state.modal ? state.modal.querySelector(".cf-modal-body") : null;
     if(entryBody){
@@ -1731,12 +1740,14 @@
   }
   function finishEnterLive(role, room, name, extra){
     extra = extra || {};
+    var tm = extra.term || extra.grade || "";
+    extra.term = tm; extra.grade = tm;
     state.live.signins = {};
     state.live.presence = {};
     state.live.ended = false;
     cloud().setIdentity(role, room, name, extra);
     if(role === "student"){
-      writeStudentLock({room:room, sid:extra.sid, name:name, grade:extra.grade, course:extra.course, courseName:extra.courseName, teacher:extra.teacher, courseCreatedAt:extra.courseCreatedAt});
+      writeStudentLock({room:room, sid:extra.sid, name:name, term:tm, grade:tm, course:extra.course, courseName:extra.courseName, teacher:extra.teacher, courseCreatedAt:extra.courseCreatedAt});
       state.live.ended = false;
     } else {
       unlockIdentity();
@@ -1766,15 +1777,15 @@
   function enterLive(){
     var role = byId("cfLiveRole").value;
     if(role === "teacher"){
-      var grade = trim(byId("cfTGrade").value), code = trim(byId("cfTCourse").value);
+      var term = trim(byId("cfTTerm").value), code = trim(byId("cfTCourse").value);
       var cname = trim(byId("cfTCourseName").value), tname = trim(byId("cfTName").value);
-      if(!/^[A-Za-z0-9\u4e00-\u9fa5_]{1,12}$/.test(grade)){ toast("请输入年级号（1–12 位字母/数字/汉字/下划线）", "warn"); return; }
+      if(!/^[A-Za-z0-9\u4e00-\u9fa5_-]{1,16}$/.test(term)){ toast("请输入学期（1–16 位字母/数字/汉字/_/-，如 2026秋）", "warn"); return; }
       if(!/^[A-Za-z0-9\u4e00-\u9fa5_]{1,12}$/.test(code)){ toast("请输入课程号（1–12 位字母/数字/汉字/下划线）", "warn"); return; }
       if(!cname){ toast("请输入课程名称", "warn"); return; }
       if(!tname){ toast("请输入教师姓名", "warn"); return; }
       var tcode = byId("cfTeacherCode").value;
       if(!cloud().checkTeacherCode(tcode)){ toast("教师口令不正确", "warn"); return; }
-      var room = grade + "/" + code;
+      var room = term + "/" + code;
       var tnorm = tname.toLowerCase();
       cloud().fetchCourses(true).then(function(list){
         list = list || [];
@@ -1782,14 +1793,14 @@
         if(ex && ex.ended){ toast("课程 " + room + " 已结束，不能再次进入；如需继续请新建课程号", "warn"); return Promise.reject({handled:true}); }
         var other = list.filter(function(c){ return !c.ended && c.id !== room && trim(c.teacher).toLowerCase() === tnorm; })[0];
         if(other){
-          toast("老师 " + tname + " 已有进行中的课程（" + other.grade + "级 · " + other.name + " · 课程号 " + other.course + "），一位老师不能同时教两门课；请先进入该课程并结束它", "warn");
+          toast("老师 " + tname + " 已有进行中的课程（" + courseTerm(other) + " · " + other.name + " · 课程号 " + other.course + "），一位老师不能同时教两门课；请先进入该课程并结束它", "warn");
           return Promise.reject({handled:true});
         }
         if(ex){
           if(trim(ex.teacher).toLowerCase() !== tnorm){ toast("课程 " + room + " 已由 " + ex.teacher + " 老师创建", "warn"); return Promise.reject({handled:true}); }
           return ex;
         }
-        return cloud().createCourse({grade:grade, course:code, name:cname, teacher:tname}, tcode).then(function(rows){
+        return cloud().createCourse({term:term, grade:term, course:code, name:cname, teacher:tname}, tcode).then(function(rows){
           var made = rows && rows[0];
           // 建课后重新读取目录确认唯一规范记录（防范双教师并发建同课程号时 created_at 失配）
           return cloud().fetchCourses(true).then(function(fresh){
@@ -1801,13 +1812,14 @@
               }
               return canon;
             }
-            return {id:room, grade:grade, course:code, name:cname, teacher:tname, ended:false, created_at:(made && made.created_at) || ""};
+            return {id:room, term:term, grade:term, course:code, name:cname, teacher:tname, ended:false, created_at:(made && made.created_at) || ""};
           });
         });
       }).then(function(c){
         if(!c) return;
         cancelPurgeTimer(c.id);
-        finishEnterLive("teacher", c.id, c.teacher, {grade:c.grade, course:c.course, courseName:c.name, teacher:c.teacher, courseCreatedAt:c.created_at || ""});
+        var tm = courseTerm(c);
+        finishEnterLive("teacher", c.id, c.teacher, {term:tm, grade:tm, course:c.course, courseName:c.name, teacher:c.teacher, courseCreatedAt:c.created_at || ""});
       }).catch(function(err){
         if(err && err.handled) return;
         toast((err && err.message) || "创建/进入课程失败", "warn");
@@ -1819,7 +1831,7 @@
     var courseSel = byId("cfSCourse");
     var roomId = courseSel.value;
     var c = (state.live.courses || []).filter(function(x){ return x.id === roomId; })[0];
-    if(!c){ toast("请先选择年级与课程（需教师已创建课程）", "warn"); return; }
+    if(!c){ toast("请先选择学期与课程（需教师已创建课程）", "warn"); return; }
     if(c.ended){ toast("该课程已结束，不能进入", "warn"); return; }
     resolveCourseRoster(roomId, c.created_at || "").then(function(list){
       if(!list || !list.length){ toast("该课程尚未导入名单，暂不能进入课堂", "warn"); return; }
@@ -1827,7 +1839,8 @@
       if(!hit){ toast("学号 " + sid + " 不在该课程名单中", "warn"); return; }
       var nm = trim(hit.姓名);
       if(!nm){ toast("名单中该学号缺少姓名", "warn"); return; }
-      finishEnterLive("student", roomId, nm, {sid:sid, grade:c.grade, course:c.course, courseName:c.name, teacher:c.teacher, courseCreatedAt:c.created_at || ""});
+      var tm = courseTerm(c);
+      finishEnterLive("student", roomId, nm, {sid:sid, term:tm, grade:tm, course:c.course, courseName:c.name, teacher:c.teacher, courseCreatedAt:c.created_at || ""});
     }).catch(function(err){ toast((err && err.message) || "校验名单失败", "warn"); });
   }
   function stopLiveSync(){
@@ -2176,7 +2189,8 @@
     });
   }
   function cleanupCourseCloud(id){
-    var info = {grade:id.grade, course:id.course, teacher:id.teacher || id.nickname};
+    var tm = courseTerm(id);
+    var info = {term:tm, grade:tm, course:id.course, teacher:id.teacher || id.nickname};
     if(hasCloud() && typeof cloud().beginCourseCleanup === "function"){
       var handle = cloud().beginCourseCleanup(info, id.room);
       if(handle) scheduleDanmakuPurge(id.room, id.courseCreatedAt || "", handle.purgeDanmaku);
@@ -2190,6 +2204,280 @@
       if(typeof cloud().purgeRoom === "function") cloud().purgeRoom(id.room, ["cf_answers", "cf_questions"]).catch(function(){});
     });
     scheduleDanmakuPurge(id.room, id.courseCreatedAt || "");
+  }
+  /* ---------------- 学期考勤与答题汇总（按学期/课程跨课次累加） ---------------- */
+  function loadTermRecords(){
+    try {
+      var arr = JSON.parse(localStorage.getItem(skey(TERM_STATS_KEY)) || "[]");
+      return Array.isArray(arr) ? arr : [];
+    } catch(e){ return []; }
+  }
+  function saveTermRecords(arr){
+    try { localStorage.setItem(skey(TERM_STATS_KEY), JSON.stringify(arr || [])); } catch(e){}
+  }
+  function saveTermRecord(rec){
+    if(!rec || !rec.sessionId) return;
+    var arr = loadTermRecords().filter(function(x){ return x && x.sessionId !== rec.sessionId; });
+    arr.push(rec);
+    saveTermRecords(arr);
+  }
+  function buildSessionRecord(opts){
+    opts = opts || {};
+    var term = trim(opts.term || opts.grade || "");
+    var course = trim(opts.course || "");
+    var room = trim(opts.room || (term && course ? (term + "/" + course) : ""));
+    var roster = opts.attendanceRows || opts.roster || [];
+    var qs = opts.questions || [];
+    var ans = opts.answers || [];
+    var keys = opts.answerKeys || null;
+    function keyOf(qid){
+      if(keys && keys[String(qid)] !== undefined) return parseInt(keys[String(qid)], 10);
+      return answerKeyOf(room, qid);
+    }
+    var qMap = {};
+    qs.forEach(function(q){ if(q && q.id != null) qMap[String(q.id)] = q; });
+    var qIds = Object.keys(qMap);
+    var perStu = {};
+    ans.forEach(function(a){
+      if(!a || a.question_id == null) return;
+      var qid = String(a.question_id);
+      if(!qMap[qid]) return;
+      var sid = sidFromDisplay(a.display_name, roster);
+      if(!sid) return;
+      var st = perStu[sid] = perStu[sid] || {q:{}};
+      if(st.q[qid]) return;
+      var choice = parseInt(a.choice, 10);
+      var k = keyOf(qid);
+      st.q[qid] = { graded: k >= 0, ok: k >= 0 && choice === k };
+    });
+    var students = roster.map(function(s){
+      var sid = trim(s.学号);
+      var info = perStu[sid] || {q:{}};
+      var answered = 0, graded = 0, correct = 0;
+      Object.keys(info.q).forEach(function(qid){
+        answered++;
+        if(info.q[qid].graded){ graded++; if(info.q[qid].ok) correct++; }
+      });
+      var status = STATUS.indexOf(s.状态) > -1 ? s.状态 : "正常";
+      return { s: sid, n: trim(s.姓名), st: status, a: answered, g: graded, o: correct };
+    }).filter(function(x){ return x.s; });
+    return {
+      sessionId: trim(opts.sessionId || ("s" + Date.now() + "_" + Math.floor(Math.random() * 1000))),
+      term: term,
+      course: course,
+      courseName: trim(opts.courseName || ""),
+      teacher: trim(opts.teacher || ""),
+      room: room,
+      date: opts.date || todayStr(),
+      totalQ: qIds.length,
+      students: students
+    };
+  }
+  function publishSessionSummary(rec){
+    var id = liveIdentity();
+    if(!rec || !id || id.role !== "teacher" || !hasCloud()) return Promise.resolve();
+    var json = JSON.stringify(rec);
+    var size = 90, chunks = [];
+    for(var i = 0; i < json.length; i += size) chunks.push(json.slice(i, i + size));
+    var payloads = chunks.map(function(d, idx){
+      return {t:"sessionSum", p:rec.sessionId, term:rec.term, course:rec.course, room:rec.room, i:idx, n:chunks.length, d:d};
+    });
+    if(typeof cloud().sendCatalogBatch === "function"){
+      return cloud().sendCatalogBatch(payloads).catch(function(){});
+    }
+    if(typeof cloud().sendCatalogControl !== "function") return Promise.resolve();
+    var p = Promise.resolve();
+    payloads.forEach(function(pl){ p = p.then(function(){ return cloud().sendCatalogControl(pl); }); });
+    return p.catch(function(){});
+  }
+  function parseSessionSummaryChunks(rows){
+    var groups = {}, order = [];
+    (rows || []).slice().sort(function(a, b){ return (Number(a.id) || 0) - (Number(b.id) || 0); }).forEach(function(r){
+      if(!isCtrlRow(r)) return;
+      var p = ctrlPayload(r);
+      if(!p || p.t !== "sessionSum" || !p.p) return;
+      if(!groups[p.p]){ groups[p.p] = {total: Number(p.n) || 0, parts:{}}; order.push(p.p); }
+      groups[p.p].parts[p.i] = String(p.d == null ? "" : p.d);
+    });
+    var out = [];
+    order.forEach(function(pid){
+      var g = groups[pid], str = "", ok = true;
+      for(var i = 0; i < g.total; i++){
+        if(g.parts[i] === undefined){ ok = false; break; }
+        str += g.parts[i];
+      }
+      if(!ok) return;
+      try {
+        var rec = JSON.parse(str);
+        if(rec && rec.sessionId && Array.isArray(rec.students)) out.push(rec);
+      } catch(e){}
+    });
+    return out;
+  }
+  function mergeTermRecords(localList, cloudList){
+    var map = {}, order = [];
+    (localList || []).concat(cloudList || []).forEach(function(r){
+      if(!r || !r.sessionId) return;
+      if(!map[r.sessionId]) order.push(r.sessionId);
+      map[r.sessionId] = r;
+    });
+    return order.map(function(k){ return map[k]; });
+  }
+  function computeTermSummary(records, termFilter, courseFilter){
+    var termSet = {}, courseSet = {};
+    var dedup = mergeTermRecords(records, []);
+    dedup.forEach(function(r){
+      var tm = trim(r.term || "");
+      if(tm) termSet[tm] = true;
+    });
+    var tf = trim(termFilter || "");
+    var cf = trim(courseFilter || "");
+    var byTerm = dedup.filter(function(r){ return !tf || tf === "全部" || trim(r.term || "") === tf; });
+    byTerm.forEach(function(r){
+      var code = trim(r.course || "");
+      if(code && !courseSet[code]) courseSet[code] = trim(r.courseName || code);
+    });
+    var matched = byTerm.filter(function(r){ return !cf || cf === "全部" || trim(r.course || "") === cf; });
+    var totalQuestions = 0;
+    var stuMap = {};
+    matched.forEach(function(rec){
+      var qCount = Number(rec.totalQ) || 0;
+      totalQuestions += qCount;
+      (rec.students || []).forEach(function(s){
+        var sid = trim(s.s || s.学号 || "");
+        if(!sid) return;
+        var acc = stuMap[sid];
+        if(!acc){
+          acc = stuMap[sid] = {
+            学号: sid, 姓名: trim(s.n || s.姓名 || ""), 课次: 0,
+            正常: 0, 请假: 0, 迟到: 0, 早退: 0, 缺勤: 0, 其他: 0,
+            总题数: 0, 已答题数: 0, 已评分题数: 0, 答对题数: 0
+          };
+        }
+        if(trim(s.n || s.姓名 || "")) acc.姓名 = trim(s.n || s.姓名 || "");
+        acc.课次++;
+        var st = STATUS.indexOf(s.st || s.状态) > -1 ? (s.st || s.状态) : "正常";
+        acc[st]++;
+        acc.总题数 += qCount;
+        acc.已答题数 += Number(s.a) || 0;
+        acc.已评分题数 += Number(s.g) || 0;
+        acc.答对题数 += Number(s.o) || 0;
+      });
+    });
+    var students = Object.keys(stuMap).sort().map(function(sid){
+      var a = stuMap[sid];
+      a.未答题数 = Math.max(0, a.总题数 - a.已答题数);
+      a.出勤率 = a.课次 > 0 ? Math.round((a.正常 + a.迟到 + a.早退) * 100 / a.课次) : 0;
+      a.答题正确率 = a.已评分题数 > 0 ? Math.round(a.答对题数 * 100 / a.已评分题数) : null;
+      return a;
+    });
+    return {
+      sessions: matched.length,
+      totalQuestions: totalQuestions,
+      students: students,
+      terms: Object.keys(termSet).sort(),
+      courses: Object.keys(courseSet).sort().map(function(code){ return {code: code, name: courseSet[code]}; })
+    };
+  }
+  function termSummaryCsv(summary){
+    var lines = ["学号,姓名,课次,正常,请假,迟到,早退,缺勤,其他,出勤率,总题数,已答题数,已评分题数,答对题数,答题正确率"];
+    (summary.students || []).forEach(function(s){
+      lines.push([
+        s.学号, s.姓名, s.课次, s.正常, s.请假, s.迟到, s.早退, s.缺勤, s.其他,
+        s.出勤率 + "%", s.总题数, s.已答题数, s.已评分题数, s.答对题数,
+        s.答题正确率 == null ? "" : (s.答题正确率 + "%")
+      ].map(csvCell).join(","));
+    });
+    return "﻿" + lines.join("\r\n");
+  }
+  function openTermSummaryFromModal(){
+    var id = liveIdentity();
+    if(id && id.role === "teacher"){ openTermSummary(courseTerm(id), id.course || "全部", true); return; }
+    var codeEl = byId("cfTeacherCode");
+    if(codeEl){
+      if(!hasCloud() || !cloud().checkTeacherCode(codeEl.value)){
+        toast("请先在上方输入正确的教师口令后再查看学期统计", "warn");
+        if(typeof codeEl.focus === "function") codeEl.focus();
+        return;
+      }
+      openTermSummary("", "全部", false);
+      return;
+    }
+    var last = loadLastAttendance();
+    openTermSummary(last ? (last.学期 || last.年级 || "") : "", "全部", false);
+  }
+  function openTermSummary(defaultTerm, defaultCourse, returnToTeacher){
+    var localRecs = loadTermRecords();
+    var allRecs = localRecs;
+    var activeTerm = defaultTerm || "";
+    var activeCourse = defaultCourse || "全部";
+    function render(){
+      var sum0 = computeTermSummary(allRecs, "", "全部");
+      if(!activeTerm && sum0.terms.length) activeTerm = sum0.terms[sum0.terms.length - 1];
+      var sum = computeTermSummary(allRecs, activeTerm, activeCourse);
+      var termOpts = sum0.terms.length ? sum0.terms.map(function(tm){
+        return '<option value="' + esc(tm) + '"' + (tm === activeTerm ? " selected" : "") + ">" + esc(tm) + "</option>";
+      }).join("") : '<option value="">暂无记录</option>';
+      var courseOpts = '<option value="全部"' + (activeCourse === "全部" ? " selected" : "") + ">全部课程</option>" +
+        sum.courses.map(function(c){
+          return '<option value="' + esc(c.code) + '"' + (c.code === activeCourse ? " selected" : "") + ">" + esc(c.name + "（" + c.code + "）") + "</option>";
+        }).join("");
+      var rowsHtml = sum.students.length ? sum.students.map(function(s){
+        return "<tr><td>" + esc(s.学号) + "</td><td><b>" + esc(s.姓名) + "</b></td><td>" + s.课次 + "</td>" +
+          "<td>" + s.正常 + "</td><td>" + s.请假 + "</td><td>" + s.迟到 + "</td><td>" + s.早退 + "</td><td>" + s.缺勤 + "</td><td>" + s.其他 + "</td>" +
+          "<td>" + s.出勤率 + "%</td><td>" + s.总题数 + "</td><td>" + s.已答题数 + "</td><td>" + s.答对题数 + "</td>" +
+          "<td>" + (s.答题正确率 == null ? "—" : (s.答题正确率 + "%")) + "</td></tr>";
+      }).join("") : '<tr><td colspan="14" class="cf-empty">暂无已结算课次（教师结束课程并生成考勤名单后会自动累加）</td></tr>';
+      var body =
+        '<div class="cf-inline-form">' +
+          '<label class="cf-field"><span>学期</span><select id="cfSumTerm">' + termOpts + '</select></label>' +
+          '<label class="cf-field"><span>课程</span><select id="cfSumCourse">' + courseOpts + '</select></label>' +
+        '</div>' +
+        '<p class="cf-sub">共 <b>' + sum.sessions + '</b> 节课 · <b>' + sum.students.length + '</b> 名学生 · 累计 <b>' + sum.totalQuestions + '</b> 道随堂题。出勤率 = (正常+迟到+早退)÷课次；答题正确率 = 答对题数÷已评分已答题数（换设备无答案键的题目不计入分母）。</p>' +
+        '<div class="cf-table-scroll"><table class="cf-table"><thead><tr>' +
+          '<th>学号</th><th>姓名</th><th>课次</th><th>正常</th><th>请假</th><th>迟到</th><th>早退</th><th>缺勤</th><th>其他</th><th>出勤率</th><th>总题数</th><th>已答</th><th>答对</th><th>正确率</th>' +
+        '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+      var foot =
+        '<button type="button" class="cf-btn ghost" id="cfSumCsv">导出 CSV</button>' +
+        '<button type="button" class="cf-btn ghost" id="cfSumJson">导出 JSON</button>' +
+        '<button type="button" class="cf-btn danger" id="cfSumClear">清空本学期本机记录</button>' +
+        '<button type="button" class="cf-btn" data-cf-modal="' + (returnToTeacher ? "liveBack" : "exitToEntry") + '">' + (returnToTeacher ? "返回教师端" : "返回入口") + '</button>';
+      openModal("学期考勤与答题汇总", body, foot);
+      var tSel = byId("cfSumTerm"), cSel = byId("cfSumCourse");
+      if(tSel) tSel.onchange = function(){ activeTerm = this.value; activeCourse = "全部"; render(); };
+      if(cSel) cSel.onchange = function(){ activeCourse = this.value; render(); };
+      var csvBtn = byId("cfSumCsv");
+      if(csvBtn) csvBtn.onclick = function(){
+        if(!sum.students.length){ toast("暂无可导出数据", "warn"); return; }
+        downloadFile("学期汇总-" + (activeTerm || "all") + "-" + (activeCourse || "all") + "-" + todayStr() + ".csv", termSummaryCsv(sum), "text/csv");
+        toast("已导出学期汇总 CSV");
+      };
+      var jsonBtn = byId("cfSumJson");
+      if(jsonBtn) jsonBtn.onclick = function(){
+        if(!sum.students.length){ toast("暂无可导出数据", "warn"); return; }
+        downloadFile("学期汇总-" + (activeTerm || "all") + "-" + (activeCourse || "all") + "-" + todayStr() + ".json", JSON.stringify({学期:activeTerm, 课程:activeCourse, 统计:sum}, null, 2), "application/json");
+        toast("已导出学期汇总 JSON");
+      };
+      var clrBtn = byId("cfSumClear");
+      if(clrBtn) clrBtn.onclick = function(){
+        if(!activeTerm){ toast("暂无可清空的学期", "warn"); return; }
+        if(!confirm("确定清空本机保存的「" + activeTerm + "」学期记录吗？（不影响云端已同步的历史汇总）")) return;
+        allRecs = loadTermRecords().filter(function(r){ return trim(r.term || "") !== activeTerm; });
+        saveTermRecords(allRecs);
+        activeCourse = "全部";
+        toast("已清空本机「" + activeTerm + "」记录");
+        render();
+      };
+    }
+    render();
+    if(hasCloud() && typeof cloud().fetchCatalogRows === "function"){
+      cloud().fetchCatalogRows().then(function(rows){
+        var cloudRecs = parseSessionSummaryChunks(rows);
+        if(!cloudRecs.length) return;
+        allRecs = mergeTermRecords(localRecs, cloudRecs);
+        if(byId("cfSumTerm")) render();
+      }).catch(function(){});
+    }
   }
   /* 直接删除当前课程（不生成考勤名单）：用于刚创建的空课程或尚未发布签到的课程 */
   function deleteCurrentCourse(id, why, nextRole){
@@ -2211,12 +2499,14 @@
     var leave = rows.filter(function(r){ return r.状态 === "请假"; }).length;
     var absent = rows.filter(function(r){ return r.状态 === "缺勤"; }).length;
     var other = rows.length - normal - leave - absent;
-    var body = '<p class="cf-sub">' + esc(att.年级 ? att.年级 + "级 · " : "") + esc(att.课程 || "") +
+    var tm = att.学期 || att.年级 || "";
+    var body = '<p class="cf-sub">' + esc(tm ? tm + " · " : "") + esc(att.课程 || "") +
       (att.课程号 ? " · 课程号 " + esc(att.课程号) : "") +
       (att.教师 ? " · 教师 " + esc(att.教师) : "") +
       (att.签到 ? " · 签到 " + esc(att.签到) : "") + '</p>' +
       '<p class="cf-sub">共 ' + rows.length + ' 人：已签到 ' + normal + ' / 请假 ' + leave + ' / 缺勤 ' + absent +
-      (other ? (' / 其他手动标记 ' + other) : '') + '</p>' +
+      (other ? (' / 其他手动标记 ' + other) : '') +
+      (att.本节题数 ? (' · 本节随堂题 ' + att.本节题数 + ' 道（已累计至学期统计）') : '') + '</p>' +
       '<div class="cf-table-scroll"><table class="cf-table"><thead><tr><th>学号</th><th>姓名</th><th>状态</th><th>备注</th></tr></thead><tbody>' +
       rows.map(function(r){
         var label = r.状态 === "正常" ? "正常（已签到）" : r.状态;
@@ -2224,6 +2514,7 @@
       }).join("") + "</tbody></table></div>";
     openModal(title || "考勤名单", body,
       '<button type="button" class="cf-btn ghost" data-cf-modal="downloadAttendance">下载考勤名单 JSON</button>' +
+      '<button type="button" class="cf-btn ghost" data-cf-modal="termSummary">查看学期统计汇总</button>' +
       '<button type="button" class="cf-btn" data-cf-modal="exitToEntry">返回入口</button>');
   }
   function showLastAttendance(){
@@ -2241,6 +2532,8 @@
       if(confirm("当前课程" + why + "，无法生成考勤名单。是否直接删除该课程并退出？")) deleteCurrentCourse(id, why, "teacher");
       return;
     }
+    var endBtn = document.querySelector('#cfModal [data-cf-modal="endCourse"]');
+    if(endBtn){ endBtn.disabled = true; endBtn.textContent = "结算考勤与答题…"; }
     var rows = roster.map(function(s){
       var st;
       if(s.状态 === "请假" || s.状态 === "迟到" || s.状态 === "早退" || s.状态 === "其他") st = s.状态;
@@ -2251,26 +2544,56 @@
     roster.forEach(function(s, i){ s.状态 = rows[i].状态; });
     state.roster.更新时间 = new Date().toLocaleString("zh-CN");
     saveLocal();
-    var att = {
-      课程: id.courseName || state.roster.课程 || "", 年级: id.grade || "", 课程号: id.course || "", 教师: id.teacher || id.nickname,
-      签到: sg.id, 生成时间: new Date().toLocaleString("zh-CN"), 记录: rows
-    };
-    saveLastAttendance(att);
-    cancelRosterPublish();
-    sendControl({t:"ended", id:sg.id, courseCreatedAt:id.courseCreatedAt || ""}).catch(function(){});
-    // 退出即删除课程：目录按顺序写结束标记与删除标记，并清理云端课堂数据与本机残留
-    cleanupCourseCloud(id);
-    state.live.ended = true;
-    // 结束课程即退出教师端，同时解散学生端；一位教师同时只能有一门进行中的课程
-    cloud().clearIdentity();
-    unlockIdentity();
-    stopLiveSync();
-    clearLocalCourse(id.room);
-    var normal = rows.filter(function(r){ return r.状态 === "正常"; }).length;
-    var leave = rows.filter(function(r){ return r.状态 === "请假"; }).length;
-    var absent = rows.filter(function(r){ return r.状态 === "缺勤"; }).length;
-    renderAttendanceModal(att, "考勤名单 · 课程已结束（已退出教师端）");
-    toast("已生成考勤名单并退出课程：正常 " + normal + " / 请假 " + leave + " / 缺勤 " + absent);
+    var minTs = id.courseCreatedAt ? (Date.parse(id.courseCreatedAt) - 5000) : 0;
+    function inSession(item){
+      if(!(isFinite(minTs) && minTs > 0) || !item || !item.created_at) return true;
+      var ts = Date.parse(item.created_at);
+      return !isFinite(ts) || ts >= minTs;
+    }
+    var quizPromise = hasCloud()
+      ? collectQuestionsAll().then(function(qs){
+          var curQs = (qs || []).filter(inSession);
+          return collectAnswersAll(curQs).then(function(col){
+            return { questions: curQs, answers: col.rows || [], failed: col.failed.length > 0 };
+          });
+        }).catch(function(){ return { questions: [], answers: [], failed: true }; })
+      : Promise.resolve({ questions: [], answers: [], failed: false });
+    quizPromise.then(function(quiz){
+      var tm = courseTerm(id);
+      var sessRec = buildSessionRecord({
+        sessionId: (id.room || "room") + "|" + (id.courseCreatedAt || sg.id || Date.now()),
+        term: tm,
+        course: id.course || "",
+        courseName: id.courseName || state.roster.课程 || "",
+        teacher: id.teacher || id.nickname,
+        room: id.room,
+        date: todayStr(),
+        attendanceRows: rows,
+        questions: quiz.questions,
+        answers: quiz.answers
+      });
+      saveTermRecord(sessRec);
+      publishSessionSummary(sessRec);
+      var att = {
+        课程: id.courseName || state.roster.课程 || "", 学期: tm, 年级: tm, 课程号: id.course || "", 教师: id.teacher || id.nickname,
+        签到: sg.id, 本节题数: sessRec.totalQ, 生成时间: new Date().toLocaleString("zh-CN"), 记录: rows
+      };
+      saveLastAttendance(att);
+      cancelRosterPublish();
+      sendControl({t:"ended", id:sg.id, courseCreatedAt:id.courseCreatedAt || ""}).catch(function(){});
+      // 退出即删除当前活跃课程；学期统计已独立留存（localStorage + __catalog__ sessionSum 分片）
+      cleanupCourseCloud(id);
+      state.live.ended = true;
+      cloud().clearIdentity();
+      unlockIdentity();
+      stopLiveSync();
+      clearLocalCourse(id.room);
+      var normal = rows.filter(function(r){ return r.状态 === "正常"; }).length;
+      var leave = rows.filter(function(r){ return r.状态 === "请假"; }).length;
+      var absent = rows.filter(function(r){ return r.状态 === "缺勤"; }).length;
+      renderAttendanceModal(att, "考勤名单 · 课程已结束（已退出教师端）");
+      toast("已生成考勤名单并累计学期统计（正常 " + normal + " / 请假 " + leave + " / 缺勤 " + absent + (quiz.failed ? "；部分答题汇总读取失败" : ("；随堂题 " + sessRec.totalQ + " 道")) + "）");
+    });
   }
   function downloadAttendance(){
     var att = state.live.attendance;
@@ -2513,6 +2836,7 @@
       ' <button type="button" class="cf-btn ghost" data-cf-modal="liveSwitch">切换身份</button></div>' +
       '<div class="cf-sub" id="cfOnlineList"></div>' +
       '<button type="button" class="cf-btn ghost" data-cf-modal="rosterManage">名单管理 / 导入名单（' + state.roster.学生.length + ' 人）</button>' +
+      ' <button type="button" class="cf-btn ghost" data-cf-modal="termSummary">学期统计汇总</button>' +
       '<h4 class="cf-h4">签到</h4>' +
       '<div class="cf-inline-form"><label class="cf-field"><span>签到时长（秒）</span><input id="cfSigninDur" type="number" min="10" max="600" value="30"></label>' +
       '<button type="button" class="cf-btn" data-cf-modal="signinPublish">发布签到</button></div>' +
@@ -3158,7 +3482,8 @@
     if(!hasCloud()) return;
     var lock = readStudentLock();
     if(lock){
-      cloud().setIdentity("student", lock.room, lock.name, {sid:lock.sid, grade:lock.grade, course:lock.course, courseName:lock.courseName, teacher:lock.teacher, courseCreatedAt:lock.courseCreatedAt});
+      var bterm = lock.term || lock.grade || "";
+      cloud().setIdentity("student", lock.room, lock.name, {sid:lock.sid, term:bterm, grade:bterm, course:lock.course, courseName:lock.courseName, teacher:lock.teacher, courseCreatedAt:lock.courseCreatedAt});
     } else {
       var id0 = cloud().getIdentity();
       if(id0 && id0.role === "teacher") bindRoster(id0.room, id0.courseName);
@@ -3184,6 +3509,12 @@
     csvCell: csvCell,
     seedCursor: seedCursor,
     buildArchive: buildArchive,
+    buildSessionRecord: buildSessionRecord,
+    computeTermSummary: computeTermSummary,
+    parseSessionSummaryChunks: parseSessionSummaryChunks,
+    termSummaryCsv: termSummaryCsv,
+    loadTermRecords: loadTermRecords,
+    saveTermRecord: saveTermRecord,
     maskId: maskId,
     startLiveSync: startLiveSync,
     getLiveState: function(){ return state.live; },

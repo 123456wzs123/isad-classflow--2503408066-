@@ -196,8 +196,10 @@ function createMockCloud(opts) {
     },
     createCourse: function (course) {
       return gate("createCourse").then(function () {
-        var entry = { id: trim(course.grade) + "/" + trim(course.course), grade: trim(course.grade), course: trim(course.course), name: trim(course.name), teacher: trim(course.teacher), created_at: now() };
-        var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify({ t: "course", id: entry.id, grade: entry.grade, course: entry.course, name: entry.name, teacher: entry.teacher, created_at: entry.created_at }), nickname: entry.teacher, visible: true, created_at: entry.created_at };
+        var term = trim((course && (course.term || course.grade)) || "");
+        var code = trim((course && course.course) || "");
+        var entry = { id: term + "/" + code, term: term, grade: term, course: code, name: trim(course.name), teacher: trim(course.teacher), created_at: now() };
+        var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify({ t: "course", id: entry.id, term: entry.term, grade: entry.term, course: entry.course, name: entry.name, teacher: entry.teacher, created_at: entry.created_at }), nickname: entry.teacher, visible: true, created_at: entry.created_at };
         tables.danmaku.push(row);
         tables.courses.push(entry);
         return [clone(entry)];
@@ -205,7 +207,7 @@ function createMockCloud(opts) {
     },
     finishCourse: function (course) {
       return gate("finishCourse").then(function () {
-        var id = trim(course.grade) + "/" + trim(course.course);
+        var id = trim((course && (course.term || course.grade)) || "") + "/" + trim((course && course.course) || "");
         tables.courses.forEach(function (c) { if (c.id === id) c.ended = true; });
         var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify({ t: "courseEnded", id: id }), nickname: trim(course.teacher || "teacher"), visible: true, created_at: now() };
         tables.danmaku.push(row);
@@ -214,7 +216,7 @@ function createMockCloud(opts) {
     },
     deleteCourse: function (course) {
       return gate("deleteCourse").then(function () {
-        var id = trim(course.grade) + "/" + trim(course.course);
+        var id = trim((course && (course.term || course.grade)) || "") + "/" + trim((course && course.course) || "");
         tables.courses = tables.courses.filter(function (c) { return c.id !== id; });
         var row = { id: ++seq.danmaku, room: "__catalog__", content: CTRL_PREFIX + JSON.stringify({ t: "courseDeleted", id: id }), nickname: trim(course.teacher || "teacher"), visible: true, created_at: now() };
         tables.danmaku.push(row);

@@ -236,6 +236,17 @@
         emit({ type: 'insert', table: 'dm', row: row });
         return Promise.resolve([clone({ id: row.id })]);
       },
+      sendCatalogBatch: function (payloads, authCode) {
+        var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
+        if (!ok) return Promise.reject(new Error('仅教师可写入课程目录'));
+        var nick = (identity && identity.nickname) || 'teacher';
+        (payloads || []).forEach(function (payload) {
+          var row = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify(payload), nickname: nick, visible: true, created_at: new Date().toISOString() };
+          tables.dm.push(row);
+          emit({ type: 'insert', table: 'dm', row: row });
+        });
+        return Promise.resolve([true]);
+      },
       fetchCatalogRows: function () {
         if (failing) return Promise.reject(new Error('demo 网络中断'));
         return Promise.resolve(tables.dm.filter(function (row) { return row.room === '__catalog__'; }).sort(function (a, b) { return a.id - b.id; }).map(clone));
@@ -243,7 +254,9 @@
       createCourse: function (course, authCode) {
         var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
         if (!ok) return Promise.reject(new Error('仅教师可创建课程'));
-        var entry = { id: String(course.grade).trim() + '/' + String(course.course).trim(), grade: String(course.grade).trim(), course: String(course.course).trim(), name: String(course.name).trim(), teacher: String(course.teacher).trim(), created_at: new Date().toISOString(), ended: false };
+        var term = String((course && (course.term || course.grade)) || '').trim();
+        var code = String((course && course.course) || '').trim();
+        var entry = { id: term + '/' + code, term: term, grade: term, course: code, name: String(course.name).trim(), teacher: String(course.teacher).trim(), created_at: new Date().toISOString(), ended: false };
         var existing = tables.courses.filter(function (c) { return c.id === entry.id; })[0];
         if (existing) {
           if (existing.ended) return Promise.reject(new Error('课程 ' + entry.id + ' 已结束，不能重复创建'));
@@ -251,7 +264,7 @@
         }
         tables.courses.push(entry);
         emit({ type: 'insert', table: 'courses', row: entry });
-        var crow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'course', id: entry.id, grade: entry.grade, course: entry.course, name: entry.name, teacher: entry.teacher, created_at: entry.created_at }), nickname: entry.teacher, visible: true, created_at: entry.created_at };
+        var crow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'course', id: entry.id, term: entry.term, grade: entry.term, course: entry.course, name: entry.name, teacher: entry.teacher, created_at: entry.created_at }), nickname: entry.teacher, visible: true, created_at: entry.created_at };
         tables.dm.push(crow);
         emit({ type: 'insert', table: 'dm', row: crow });
         return Promise.resolve([clone(entry)]);
@@ -259,7 +272,7 @@
       finishCourse: function (course, authCode) {
         var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
         if (!ok) return Promise.reject(new Error('仅教师可结束课程'));
-        var id = String(course.grade).trim() + '/' + String(course.course).trim();
+        var id = String((course && (course.term || course.grade)) || '').trim() + '/' + String((course && course.course) || '').trim();
         tables.courses.forEach(function (c) { if (c.id === id) c.ended = true; });
         emit({ type: 'courseEnded', id: id });
         var erow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'courseEnded', id: id }), nickname: String(course.teacher || 'teacher'), visible: true, created_at: new Date().toISOString() };
@@ -270,7 +283,7 @@
       deleteCourse: function (course, authCode) {
         var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
         if (!ok) return Promise.reject(new Error('仅教师可删除课程'));
-        var id = String(course.grade).trim() + '/' + String(course.course).trim();
+        var id = String((course && (course.term || course.grade)) || '').trim() + '/' + String((course && course.course) || '').trim();
         tables.courses = tables.courses.filter(function (c) { return c.id !== id; });
         emit({ type: 'courseDeleted', id: id });
         var drow = { id: nextId('dm'), room: '__catalog__', content: CTRL_PREFIX + JSON.stringify({ t: 'courseDeleted', id: id }), nickname: String(course.teacher || 'teacher'), visible: true, created_at: new Date().toISOString() };
@@ -302,7 +315,7 @@
       beginCourseCleanup: function (course, room, authCode) {
         var ok = (identity && identity.role === 'teacher') || String(authCode || '').trim() === DEMO_TEACHER_CODE;
         if (!ok) return null;
-        var id = String(course.grade).trim() + '/' + String(course.course).trim();
+        var id = String((course && (course.term || course.grade)) || '').trim() + '/' + String((course && course.course) || '').trim();
         var r = String(room || id).trim();
         var teacher = String(course.teacher || 'teacher');
         tables.courses.forEach(function (c) { if (c.id === id) c.ended = true; });
@@ -400,7 +413,7 @@
       if (!role) { say('请先点「互动」打开入口面板，再点本按钮'); return; }
       if (role) { role.value = 'teacher'; role.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true })); }
       var set = function (id, val) { var el = d.getElementById(id); if (el) el.value = val; };
-      set('cfTGrade', '2025');
+      set('cfTTerm', '2026秋');
       set('cfTCourse', 'C01');
       set('cfTCourseName', '信息系统分析与设计');
       set('cfTName', '老师');

@@ -959,6 +959,93 @@ function loadClassFlowCloud() {
     eq(events[events.length - 1], "delete:cf_danmaku");
   });
 
+  await test("学期模型：createCourse 兼容 term/grade 且 fetchCourses 返回 term", async () => {
+    const c = createMockCloud();
+    c.setIdentity("teacher", "2026秋/C01", "张老师");
+    await c.createCourse({ term: "2026秋", course: "C01", name: "ISAD", teacher: "张老师" });
+    const list = await c.fetchCourses();
+    eq([list[0].id, list[0].term], ["2026秋/C01", "2026秋"]);
+  });
+
+  await test("学期统计：单节课构建 + 多节课跨年级累加 + 正确率口径 + CSV", async () => {
+    const r1 = CF.buildSessionRecord({
+      sessionId: "s1", term: "2026秋", course: "C01", courseName: "ISAD", teacher: "张老师", room: "2026秋/C01", date: "2026-09-10",
+      attendanceRows: [
+        { 学号: "2303408001", 姓名: "学长", 状态: "正常" },
+        { 学号: "2503408002", 姓名: "小李", 状态: "迟到" },
+        { 学号: "2603408003", 姓名: "新生", 状态: "请假" }
+      ],
+      questions: [{ id: 1 }, { id: 2 }],
+      answers: [
+        { question_id: 1, display_name: "学长（2303408001）", choice: 1 },
+        { question_id: 2, display_name: "学长（2303408001）", choice: 0 },
+        { question_id: 1, display_name: "小李（2503408002）", choice: 0 }
+      ],
+      answerKeys: { "1": 1, "2": 1 }
+    });
+    const r2 = CF.buildSessionRecord({
+      sessionId: "s2", term: "2026秋", course: "C01", courseName: "ISAD", teacher: "张老师", room: "2026秋/C01", date: "2026-09-17",
+      attendanceRows: [
+        { 学号: "2303408001", 姓名: "学长", 状态: "正常" },
+        { 学号: "2503408002", 姓名: "小李", 状态: "缺勤" },
+        { 学号: "2603408003", 姓名: "新生", 状态: "早退" }
+      ],
+      questions: [{ id: 3 }],
+      answers: [{ question_id: 3, display_name: "新生（2603408003）", choice: 2 }],
+      answerKeys: {} // 无答案键：应计入已答但不计入已评分分母
+    });
+    const sum = CF.computeTermSummary([r1, r2, r1], "2026秋", "C01"); // 重复 s1 自动去重
+    eq([sum.sessions, sum.totalQuestions, sum.students.length], [2, 3, 3]);
+    const senior = sum.students[0], li = sum.students[1], fresh = sum.students[2];
+    eq([senior.学号, senior.课次, senior.正常, senior.出勤率, senior.总题数, senior.已答题数, senior.答对题数, senior.答题正确率], ["2303408001", 2, 2, 100, 3, 2, 1, 50]);
+    eq([li.迟到, li.缺勤, li.出勤率, li.已答题数, li.答对题数, li.答题正确率], [1, 1, 50, 1, 0, 0]);
+    eq([fresh.请假, fresh.早退, fresh.出勤率, fresh.已答题数, fresh.已评分题数, fresh.答题正确率], [1, 1, 50, 1, 0, null]);
+    const csv = CF.termSummaryCsv(sum);
+    eq(csv.charCodeAt(0), 0xFEFF);
+    if (!csv.includes("2303408001,学长,2,2,0,0,0,0,0,100%,3,2,2,1,50%")) throw new Error("CSV 行不符：" + csv);
+  });
+
+  await test("学期汇总分片：sendCatalogBatch 退课清身份后仍写入且 purgeCatalogCourse 不误删", async () => {
+    const sandbox = loadScriptInSandbox("classflow-cloud.js");
+    const CFC = sandbox.window.ClassFlowCloud;
+    const store = [];
+    let seq = 0;
+    function chain() {
+      let room = null, gt = 0, lim = 100, delIds = null;
+      const q = {};
+      q.insert = (p) => { const r = { id: ++seq, ...p }; store.push(r); return { select() { return Promise.resolve({ data: [r] }); } }; };
+      q.select = () => q;
+      q.eq = (col, val) => { if (col === "room") room = val; return q; };
+      q.gt = (col, val) => { if (col === "id") gt = Number(val) || 0; return q; };
+      q.order = () => q;
+      q.limit = (n) => { lim = Number(n) || 100; return q; };
+      q.delete = () => q;
+      q.in = (col, ids) => { delIds = ids; return q; };
+      q.then = (res, rej) => {
+        if (delIds) {
+          for (let i = store.length - 1; i >= 0; i--) if (delIds.includes(store[i].id)) store.splice(i, 1);
+          return Promise.resolve({ data: [] }).then(res, rej);
+        }
+        return Promise.resolve({ data: store.filter((r) => r.room === room && r.id > gt).sort((a, b) => a.id - b.id).slice(0, lim) }).then(res, rej);
+      };
+      return q;
+    }
+    sandbox.window.WorkBuddyCloud = { createWorkBuddyCloud() { return { database: { from() { return chain(); } } }; } };
+    CFC.setIdentity("teacher", "2026秋/C01", "张老师");
+    await CFC.createCourse({ term: "2026秋", course: "C01", name: "ISAD", teacher: "张老师" });
+    const rec = { sessionId: "s1", term: "2026秋", course: "C01", totalQ: 1, students: [{ s: "2303408001", n: "学长", st: "正常", a: 1, g: 1, o: 1 }] };
+    const json = JSON.stringify(rec);
+    const payloads = [{ t: "sessionSum", p: "s1", term: "2026秋", course: "C01", room: "2026秋/C01", i: 0, n: 1, d: json }];
+    const batchP = CFC.sendCatalogBatch(payloads);
+    CFC.clearIdentity();
+    await batchP;
+    await CFC.purgeCatalogCourse("2026秋/C01", CFC.config.teacherCode);
+    const rows = await CFC.fetchCatalogRows();
+    const parsed = CF.parseSessionSummaryChunks(rows);
+    eq(parsed.length, 1, "sessionSum 不应被 purgeCatalogCourse 误删");
+    eq(parsed[0].students[0].s, "2303408001");
+  });
+
   console.log("\n结果：通过 " + pass + "，失败 " + fail);
   process.exit(fail ? 1 : 0);
 })();
